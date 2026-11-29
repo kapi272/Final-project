@@ -2,7 +2,9 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import random
+import socket
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 
@@ -1029,6 +1031,67 @@ async def test_webhook_connection(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to deliver probe to webhook: {exc}") from exc
+
+
+@router.get("/defense/siem/status")
+async def get_siem_status(request: Request) -> Dict[str, Any]:
+    """Dynamically probes host for Splunk Enterprise (port 8000 Web and 8089 Mgmt)."""
+    is_docker = os.path.exists("/.dockerenv")
+    probe_hosts = ["host.docker.internal", "192.168.65.254"] if is_docker else ["127.0.0.1", "localhost"]
+    probe_ports = [8000, 8089]
+    online = False
+    detected_port = 8000
+    latency_ms = 0.0
+
+    for port in probe_ports:
+        for host in probe_hosts:
+            try:
+                # Force IPv4 resolution to prevent IPv6 unreachable timeouts on bridge interfaces
+                infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+                if not infos:
+                    continue
+                ip = infos[0][4][0]
+                start_ts = time.perf_counter()
+                _, writer = await asyncio.wait_for(
+                    asyncio.open_connection(ip, port),
+                    timeout=0.35,
+                )
+                latency_ms = round((time.perf_counter() - start_ts) * 1000, 2)
+                try:
+                    close_res = writer.close()
+                    if asyncio.iscoroutine(close_res):
+                        await close_res
+                except Exception:
+                    pass
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                online = True
+                detected_port = port
+                break
+            except Exception:
+                continue
+        if online:
+            break
+
+    message = (
+        f"Splunk Enterprise detected ONLINE on 127.0.0.1:{detected_port} ({latency_ms}ms). Real-time telemetry connection is active."
+        if online
+        else "Splunk Enterprise is currently OFFLINE on 127.0.0.1:8000. Start Splunk on your Mac to activate live telemetry streaming."
+    )
+
+    return make_response(
+        data={
+            "online": online,
+            "host": "127.0.0.1",
+            "port": detected_port,
+            "url": "http://localhost:8000",
+            "latency_ms": latency_ms,
+            "message": message,
+        },
+        message="SIEM status evaluated successfully.",
+    )
 
 
 @router.get("/defense/watchdog/health")

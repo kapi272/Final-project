@@ -1364,16 +1364,107 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // Modal Control & Deep Forensics Inspection
+    let siemPollTimer = null;
+
+    window.checkSiemStatus = async function(isManual = false) {
+        const badge = document.getElementById("siem-status-badge");
+        const dot = document.getElementById("siem-status-dot");
+        const desc = document.getElementById("siem-status-desc");
+        const btn = document.getElementById("siem-launch-btn");
+        const card = document.getElementById("siem-status-card");
+
+        if (isManual && badge) {
+            badge.textContent = "CHECKING...";
+            badge.className = "text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-950 border border-sky-800 text-sky-400 animate-pulse";
+        }
+
+        try {
+            const res = await fetch("/api/defense/siem/status");
+            const payload = await res.json();
+            const data = payload.data || {};
+            const isOnline = !!data.online;
+
+            if (badge) {
+                badge.textContent = isOnline ? "ONLINE" : "OFFLINE";
+                badge.className = isOnline
+                    ? "text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-800 text-emerald-400 font-bold"
+                    : "text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 font-bold";
+            }
+            if (dot) {
+                dot.className = isOnline
+                    ? "w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] animate-pulse"
+                    : "w-2.5 h-2.5 rounded-full bg-slate-500";
+            }
+            if (desc) {
+                if (isOnline) {
+                    desc.replaceChildren(
+                        document.createTextNode("Host SIEM / Splunk Enterprise detected on "),
+                        createSafeElement("code", `127.0.0.1:${data.port || 8000}`, "text-sky-300 font-mono"),
+                        document.createTextNode(` (${data.latency_ms || 1}ms). JSON-Lines honeypot telemetry forwarding is active.`)
+                    );
+                } else {
+                    desc.replaceChildren(
+                        document.createTextNode("Splunk Enterprise is currently "),
+                        createSafeElement("span", "OFFLINE", "text-rose-400 font-semibold"),
+                        document.createTextNode(" on 127.0.0.1:8000. Start Splunk on your Mac to activate live telemetry.")
+                    );
+                }
+            }
+            if (btn) {
+                if (isOnline) {
+                    btn.textContent = "Launch Splunk ↗";
+                    btn.className = "px-3 py-1.5 text-xs font-semibold rounded bg-sky-900 hover:bg-sky-800 border border-sky-600 text-sky-100 transition-colors shadow-sm pointer-events-auto opacity-100";
+                    btn.href = data.url || "http://localhost:8000";
+                } else {
+                    btn.textContent = "Splunk Offline";
+                    btn.className = "px-3 py-1.5 text-xs font-semibold rounded bg-slate-800 border border-slate-700 text-slate-500 transition-colors pointer-events-none opacity-60";
+                    btn.href = "#";
+                }
+            }
+            if (card) {
+                card.className = isOnline
+                    ? "p-4 rounded-lg bg-slate-950 border border-emerald-900/60 flex items-center justify-between transition-colors"
+                    : "p-4 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between transition-colors";
+            }
+        } catch (e) {
+            console.error("Failed to check SIEM status:", e);
+            if (badge) {
+                badge.textContent = "OFFLINE";
+                badge.className = "text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400";
+            }
+            if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-slate-500";
+            if (btn) {
+                btn.className = "px-3 py-1.5 text-xs font-semibold rounded bg-slate-800 border border-slate-700 text-slate-500 pointer-events-none opacity-60";
+                btn.textContent = "Splunk Offline";
+            }
+        }
+    };
+
     window.openAnalyticsModal = function() {
         const modal = document.getElementById("analytics-modal");
         if (modal) modal.classList.remove("hidden");
         loadAnalytics();
         if (window.loadWebhookConfig) window.loadWebhookConfig();
+        if (window.checkSiemStatus) window.checkSiemStatus();
+        if (siemPollTimer) clearInterval(siemPollTimer);
+        siemPollTimer = setInterval(() => {
+            const m = document.getElementById("analytics-modal");
+            if (m && !m.classList.contains("hidden")) {
+                if (window.checkSiemStatus) window.checkSiemStatus();
+            } else {
+                clearInterval(siemPollTimer);
+                siemPollTimer = null;
+            }
+        }, 5000);
     };
 
     window.closeAnalyticsModal = function() {
         const modal = document.getElementById("analytics-modal");
         if (modal) modal.classList.add("hidden");
+        if (siemPollTimer) {
+            clearInterval(siemPollTimer);
+            siemPollTimer = null;
+        }
     };
 
     window.openIpForensics = function(ip) {

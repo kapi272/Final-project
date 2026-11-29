@@ -615,7 +615,7 @@
                 </h1>
                 <div class="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[11px] font-mono text-sky-400">
                     <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    <span>SOC GATEWAY v3.1.0-SOC</span>
+                    <span>SOC GATEWAY v3.1.1-SOC</span>
                 </div>
                 <p class="text-xs text-slate-400">Sign in to access real-time deception telemetry, containment controls, and forensics ledger.</p>
             </div>
@@ -696,7 +696,7 @@
                 <div>
                     <h1 class="text-base font-bold tracking-tight text-white flex items-center space-x-2">
                         <span>Autonomous IoT Cyber Defense System</span>
-                        <span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-sky-400 font-mono font-normal">v3.1.0-SOC</span>
+                        <span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-sky-400 font-mono font-normal">v3.1.1-SOC</span>
                     </h1>
                     <p class="text-xs text-slate-400">Virtual Node Mesh • Cowrie Deception Decoy • Netfilter Kernel Auto-Mitigation</p>
                 </div>
@@ -1756,7 +1756,7 @@
     <!-- Footer -->
     <footer class="border-t border-slate-800/80 px-6 py-3 text-xs text-slate-500 flex items-center justify-between">
         <span>Autonomous IoT Cyber Defense System • Docker & Netfilter Subnet Containment</span>
-        <span class="font-mono text-slate-600">v3.1.0-SOC • Simulated &amp; Live Real-World IoT Defense Engine</span>
+        <span class="font-mono text-slate-600">v3.1.1-SOC • Simulated &amp; Live Real-World IoT Defense Engine</span>
     </footer>
 
     <!-- External Log Analytics & SIEM Forensics Modal (Separate Tool, Not in Main Page Flow) -->
@@ -1788,17 +1788,20 @@
 
             <!-- Modal Content -->
             <div class="p-6 space-y-6 overflow-y-auto flex-1">
-                <!-- SIEM Connector Status Card -->
-                <div class="p-4 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between">
+                <!-- SIEM Connector Status Card (Dynamic Real-Time Splunk Health) -->
+                <div id="siem-status-card" class="p-4 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between transition-colors">
                     <div class="space-y-1">
                         <div class="flex items-center space-x-2">
-                            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                            <span id="siem-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500 transition-all"></span>
                             <span class="text-xs font-bold text-slate-200">External SIEM Connector Status</span>
-                            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-800 text-emerald-400">ONLINE</span>
+                            <span id="siem-status-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 transition-all">CHECKING...</span>
+                            <button type="button" onclick="checkSiemStatus(true)" title="Re-check Splunk Status" class="text-slate-400 hover:text-sky-400 text-xs px-1.5 py-0.5 rounded hover:bg-slate-800 transition-colors cursor-pointer">
+                                🔄
+                            </button>
                         </div>
-                        <p class="text-xs text-slate-400">Host SIEM / Splunk Enterprise detected on <code class="text-sky-300 font-mono">127.0.0.1:8000</code>. JSON-Lines honeypot telemetry forwarding is active.</p>
+                        <p id="siem-status-desc" class="text-xs text-slate-400">Probing host for Splunk Enterprise on <code class="text-sky-300 font-mono">127.0.0.1:8000</code>...</p>
                     </div>
-                    <a href="http://localhost:8000" target="_blank" class="px-3 py-1.5 text-xs font-semibold rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-colors">
+                    <a id="siem-launch-btn" href="http://localhost:8000" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 text-xs font-semibold rounded bg-slate-800 border border-slate-700 text-slate-500 transition-all pointer-events-none opacity-60">
                         Launch Splunk ↗
                     </a>
                 </div>
@@ -2228,7 +2231,7 @@
     </div><!-- /#main-dashboard-app -->
 
     <!-- SOC Terminal JS Client -->
-    <script src="/static/app.js?v=3.1.0"></script>
+    <script src="/static/app.js?v=3.1.1"></script>
 </body>
 </html>
 

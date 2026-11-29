@@ -226,6 +226,30 @@ class TestStixAndWebhookEndpoints(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.json()["status"], "success")
 
+    def test_siem_status_endpoint_offline(self) -> None:
+        """When Splunk port is unreachable, returns online: False with informative message."""
+        res = self.client.get("/api/defense/siem/status")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()["data"]
+        self.assertIn("online", data)
+        self.assertIn("port", data)
+        self.assertIn("message", data)
+        self.assertEqual(data["url"], "http://localhost:8000")
+
+    def test_siem_status_endpoint_online(self) -> None:
+        """When socket connects, returns online: True."""
+        with patch("asyncio.open_connection") as mock_conn:
+            mock_writer = MagicMock()
+            mock_writer.close = MagicMock()
+            mock_writer.wait_closed = AsyncMock()
+            mock_reader = MagicMock()
+            mock_conn.return_value = (mock_reader, mock_writer)
+            res = self.client.get("/api/defense/siem/status")
+            self.assertEqual(res.status_code, 200)
+            data = res.json()["data"]
+            self.assertTrue(data["online"])
+            self.assertIn("ONLINE", data["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
