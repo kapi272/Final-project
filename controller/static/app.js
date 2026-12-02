@@ -1975,9 +1975,23 @@ document.addEventListener("DOMContentLoaded", () => {
             actionsRow.appendChild(probeBtn);
 
             if (dev.snapshot_configured) {
-                const snapBtn = createSafeElement("button", "📷 Snapshot", "px-2 py-1 text-[11px] rounded bg-sky-950/60 hover:bg-sky-900 border border-sky-800 text-sky-300 font-medium transition-colors");
+                const isVideoStream = /(\/video\b|\/stream\b|mjpeg)/i.test(dev.snapshot_url || "");
+                const snapBtn = createSafeElement(
+                    "button",
+                    isVideoStream ? "🎥 Live Video" : "📷 Snapshot",
+                    "px-2 py-1 text-[11px] rounded bg-sky-950/60 hover:bg-sky-900 border border-sky-800 text-sky-300 font-medium transition-colors"
+                );
                 snapBtn.onclick = () => window.openSnapshotModal(dev.device_id, dev.name || dev.device_id);
                 actionsRow.appendChild(snapBtn);
+            } else if (dev.device_type === "cctv_camera") {
+                const cfgVideoBtn = createSafeElement(
+                    "button",
+                    "🎥 Connect Video",
+                    "px-2 py-1 text-[11px] rounded bg-sky-950/60 hover:bg-sky-900 border border-sky-800 text-sky-300 font-medium transition-colors"
+                );
+                cfgVideoBtn.title = "Configure camera HTTP/MJPEG video stream URL";
+                cfgVideoBtn.onclick = () => startEditSnapshotUrl(dev, actionsRow);
+                actionsRow.appendChild(cfgVideoBtn);
             }
 
             if (isBlocked) {
@@ -2068,6 +2082,77 @@ document.addEventListener("DOMContentLoaded", () => {
         input.select();
     }
 
+    function startEditSnapshotUrl(dev, containerEl) {
+        const defaultPort = dev.port || 8080;
+        const suggestedPath = (defaultPort === 8080 || defaultPort === 4747) ? "video" : "snapshot.jpg";
+        const suggestedUrl = dev.snapshot_url || `http://${dev.ip_address}:${defaultPort}/${suggestedPath}`;
+
+        containerEl.replaceChildren();
+        const input = document.createElement("input");
+        input.type = "url";
+        input.value = suggestedUrl;
+        input.placeholder = "http://<ip>:8080/video";
+        input.className = "flex-1 px-2 py-1 text-[11px] font-mono bg-slate-900 border border-sky-500 rounded text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-400 min-w-[140px]";
+
+        const saveBtn = createSafeElement("button", "✓ Watch", "px-2 py-1 text-[11px] rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors shrink-0");
+        saveBtn.type = "button";
+        const cancelBtn = createSafeElement("button", "✕", "px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold transition-colors shrink-0");
+        cancelBtn.type = "button";
+
+        const doSave = async () => {
+            const urlVal = input.value.trim();
+            if (!urlVal) {
+                alert("Please enter a valid HTTP/MJPEG stream URL.");
+                input.focus();
+                return;
+            }
+            saveBtn.disabled = true;
+            saveBtn.textContent = "...";
+            await window.saveDeviceSnapshotUrl(dev.device_id, urlVal, dev.name || dev.device_id);
+        };
+
+        saveBtn.onclick = (e) => { e.stopPropagation(); doSave(); };
+        cancelBtn.onclick = (e) => { e.stopPropagation(); renderLiveDevices(); };
+        input.onkeydown = (e) => {
+            if (e.key === "Enter") {
+                if (e.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                doSave();
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                renderLiveDevices();
+            }
+        };
+
+        containerEl.appendChild(input);
+        containerEl.appendChild(saveBtn);
+        containerEl.appendChild(cancelBtn);
+        input.focus();
+        input.select();
+    }
+
+    window.saveDeviceSnapshotUrl = async function(deviceId, snapshotUrl, deviceName) {
+        try {
+            const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ snapshot_url: snapshotUrl })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === "success") {
+                const updated = data.data && data.data.device;
+                if (updated) upsertDeviceLocal(updated);
+                window.openSnapshotModal(deviceId, deviceName);
+            } else {
+                alert(`Invalid video URL: ${data.detail || data.message || "Unknown error"}`);
+                renderLiveDevices();
+            }
+        } catch (err) {
+            alert(`Error updating video URL: ${err.message || err}`);
+            renderLiveDevices();
+        }
+    };
+
     window.saveDeviceName = async function(deviceId, newName) {
         try {
             const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, {
@@ -2113,6 +2198,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     let _lastDiscoveredDevices = [];
+    let _hostAgentConnected = false;
 
     window.openDiscoverModal = async function() {
         const modal = document.getElementById("discover-modal");
@@ -2120,6 +2206,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const subnetInput = document.getElementById("discover-subnet-input");
         const chipsContainer = document.getElementById("discover-subnet-chips");
+        const agentBadge = document.getElementById("discover-agent-badge");
 
         try {
             const res = await fetch("/api/devices/subnets");
@@ -2127,8 +2214,21 @@ document.addEventListener("DOMContentLoaded", () => {
             if (data.status === "success" && data.data) {
                 const defSub = data.data.default_subnet;
                 const candidates = data.data.candidate_subnets || [defSub];
+                _hostAgentConnected = Boolean(data.data.host_agent_connected);
 
-                if (subnetInput && !subnetInput.value.trim() && defSub) {
+                if (agentBadge) {
+                    if (_hostAgentConnected) {
+                        const iface = data.data.host_interface || "lan";
+                        const hip = data.data.host_ip || "";
+                        agentBadge.textContent = hip ? `🟢 Host Wi-Fi (${iface}: ${hip})` : `🟢 Host Wi-Fi Agent`;
+                        agentBadge.className = "text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700 text-emerald-300";
+                    } else {
+                        agentBadge.textContent = "🐳 Docker Bridge Mode";
+                        agentBadge.className = "text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400";
+                    }
+                }
+
+                if (subnetInput && defSub) {
                     subnetInput.value = defSub;
                 }
 
@@ -2180,9 +2280,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (banner) {
             banner.classList.remove("hidden");
             if (statusText) {
+                const eta = _hostAgentConnected ? "~3–5s via Host Wi-Fi" : "~20–35s via Docker NAT";
                 statusText.textContent = subnet
-                    ? `Sweeping ${subnet} (ONVIF + 254-host IoT port scan)...`
-                    : "Auto-detecting LAN subnet & sweeping for IoT/CCTV nodes...";
+                    ? `Sweeping ${subnet} (ONVIF + IoT/CCTV port scan, ${eta})...`
+                    : `Auto-detecting LAN subnet & sweeping for IoT/CCTV nodes (${eta})...`;
             }
         }
 
@@ -2310,6 +2411,8 @@ document.addEventListener("DOMContentLoaded", () => {
         const typeEl = document.getElementById("dev-input-type");
         const protoEl = document.getElementById("dev-input-proto");
         const portEl = document.getElementById("dev-input-port");
+        const ipEl = document.getElementById("dev-input-ip");
+        const snapEl = document.getElementById("dev-input-snapshot");
         if (!typeEl || !protoEl || !portEl) return;
 
         if (protoEl.value === "mqtt") {
@@ -2317,7 +2420,15 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (protoEl.value === "http_webhook") {
             portEl.value = "80";
         } else if (typeEl.value === "cctv_camera") {
-            portEl.value = "554";
+            if (!portEl.value || portEl.value === "1883" || portEl.value === "80") {
+                portEl.value = "8080";
+            }
+            const ip = ipEl ? ipEl.value.trim() : "";
+            const port = parseInt(portEl.value || "8080", 10);
+            if (ip && snapEl && !snapEl.dataset.userEdited) {
+                const path = (port === 8080 || port === 4747) ? "video" : "snapshot.jpg";
+                snapEl.value = `http://${ip}:${port}/${path}`;
+            }
         }
     };
 
@@ -2326,7 +2437,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const form = document.getElementById("form-add-device");
         const errBox = document.getElementById("add-device-error");
         const tokenBox = document.getElementById("device-token-reveal");
+        const snapEl = document.getElementById("dev-input-snapshot");
+        const portEl = document.getElementById("dev-input-port");
         if (form) form.reset();
+        if (snapEl) delete snapEl.dataset.userEdited;
+        if (portEl) portEl.value = "8080";
         if (errBox) {
             errBox.textContent = "";
             errBox.classList.add("hidden");

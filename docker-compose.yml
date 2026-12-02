@@ -136,7 +136,9 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8000
-      - HOST_LAN_SUBNET=${HOST_LAN_SUBNET:-10.165.174.0/24}
+      - HOST_LAN_SUBNET=${HOST_LAN_SUBNET:-}
+      - HOST_DISCOVERY_AGENT_URL=${HOST_DISCOVERY_AGENT_URL:-http://host.docker.internal:8051}
+      - HOST_AGENT_TOKEN=${HOST_AGENT_TOKEN:-}
     depends_on:
       mqtt_broker:
         condition: service_healthy

@@ -477,6 +477,33 @@ class DefenseDatabase:
             conn.commit()
             return cursor.rowcount > 0
 
+    def update_device_details(
+        self,
+        device_id: str,
+        name: Optional[str] = None,
+        snapshot_url: Optional[str] = None,
+    ) -> bool:
+        """Updates friendly display name and/or snapshot/stream URL for a registered device."""
+        updates: List[str] = []
+        params: List[Any] = []
+        if name is not None:
+            updates.append("name = ?")
+            params.append(name)
+        if snapshot_url is not None:
+            updates.append("snapshot_url = ?")
+            params.append(snapshot_url)
+        if not updates:
+            return False
+        params.append(device_id)
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE registered_devices SET {', '.join(updates)} WHERE device_id = ?",
+                tuple(params),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     def delete_device(self, device_id: str) -> bool:
         """Deletes a registered IoT device record."""
         with self._get_connection() as conn:

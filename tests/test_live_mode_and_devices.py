@@ -394,6 +394,22 @@ class TestTrafficModeAndLiveDevices(unittest.TestCase):
         )
         self.assertIn(ws_res.status_code, (400, 422))
 
+        # PATCH snapshot_url with SSRF check and valid HTTP/MJPEG stream URL
+        bad_snap = self.client.patch(
+            "/api/devices/cctv_entrance_01",
+            json={"snapshot_url": "http://127.0.0.1:8080/video"},
+        )
+        self.assertEqual(bad_snap.status_code, 400)
+
+        good_snap = self.client.patch(
+            "/api/devices/cctv_entrance_01",
+            json={"snapshot_url": "http://192.168.1.55:8080/video"},
+        )
+        self.assertEqual(good_snap.status_code, 200)
+        snap_dev = good_snap.json()["data"]["device"]
+        self.assertEqual(snap_dev["snapshot_url"], "http://192.168.1.55:8080/video")
+        self.assertTrue(snap_dev["snapshot_configured"])
+
     def test_snapshot_proxy_validation_and_xss_blocking(self) -> None:
         create_res = self.client.post(
             "/api/devices",
@@ -818,7 +834,9 @@ class TestDeviceDiscoveryAndSSRF(unittest.TestCase):
     def test_api_discover_devices_default_autodetect_does_not_crash(self) -> None:
         """POST /api/devices/discover with empty payload succeeds via auto-detected subnet."""
         mock_devices = []
-        with patch("controller.api.routes.run_lan_discovery", new_callable=AsyncMock) as mock_run:
+        with patch("controller.api.routes.fetch_host_agent_subnets", new_callable=AsyncMock) as mock_sub, \
+             patch("controller.api.routes.run_lan_discovery", new_callable=AsyncMock) as mock_run:
+            mock_sub.return_value = None
             mock_run.return_value = mock_devices
             res = self.client.post("/api/devices/discover", json={})
             self.assertEqual(res.status_code, 200)
@@ -826,6 +844,72 @@ class TestDeviceDiscoveryAndSSRF(unittest.TestCase):
             self.assertEqual(data["status"], "success")
             self.assertIn("scanned_subnet", data["data"])
             self.assertTrue(len(data["data"]["scanned_subnet"]) > 0)
+
+    def test_api_subnets_and_discover_prefer_host_wifi_agent(self) -> None:
+        """When Host Discovery Agent is active, GET /subnets & POST /discover dynamically use its live subnet."""
+        host_ctx = {
+            "interface": "en0",
+            "host_ip": "10.123.238.30",
+            "default_subnet": "10.123.238.0/24",
+            "candidate_subnets": ["10.123.238.0/24", "192.168.1.0/24"],
+        }
+        with patch("controller.api.routes.fetch_host_agent_subnets", new_callable=AsyncMock) as mock_sub:
+            mock_sub.return_value = host_ctx
+            sub_res = self.client.get("/api/devices/subnets")
+            self.assertEqual(sub_res.status_code, 200)
+            sub_data = sub_res.json()["data"]
+            self.assertTrue(sub_data["host_agent_connected"])
+            self.assertEqual(sub_data["default_subnet"], "10.123.238.0/24")
+            self.assertEqual(sub_data["host_ip"], "10.123.238.30")
+
+            mock_found = [
+                {
+                    "device_id": "http_cam_10_123_238_116",
+                    "name": "LAN IP Camera (10.123.238.116:8080)",
+                    "device_type": "cctv_camera",
+                    "protocol": "rtsp_http",
+                    "ip_address": "10.123.238.116",
+                    "port": 8080,
+                    "snapshot_url": "http://10.123.238.116:8080/video",
+                    "discovery_method": "host_tcp_http_cam",
+                }
+            ]
+            from controller.core.device_discovery import DiscoveredDeviceList
+            wrapped = DiscoveredDeviceList(mock_found, scanned_subnet="10.123.238.0/24", discovery_source="host_wifi_agent")
+            with patch("controller.api.routes.run_lan_discovery", new_callable=AsyncMock) as mock_disc:
+                mock_disc.return_value = wrapped
+                disc_res = self.client.post("/api/devices/discover", json={})
+                self.assertEqual(disc_res.status_code, 200)
+                disc_data = disc_res.json()["data"]
+                self.assertEqual(disc_data["scanned_subnet"], "10.123.238.0/24")
+                self.assertEqual(disc_data["discovery_source"], "host_wifi_agent")
+                self.assertEqual(disc_data["count"], 1)
+
+    def test_host_discovery_agent_excludes_host_ip(self) -> None:
+        """Host Discovery Agent must skip the host machine's own IP so local MQTT broker isn't discovered."""
+        import asyncio
+        from scripts.host_discovery_agent import run_host_discovery
+
+        fake_ctx = {
+            "interface": "en0",
+            "host_ip": "10.123.238.30",
+            "default_subnet": "10.123.238.0/24",
+            "candidate_subnets": ["10.123.238.0/24"],
+            "arp_neighbors": ["10.123.238.30", "10.123.238.116"],
+        }
+
+        async def _fake_probe(ip_str: str, port: int, timeout: float = 0.5) -> bool:
+            return (ip_str == "10.123.238.30" and port == 1883) or (ip_str == "10.123.238.116" and port == 8080)
+
+        with patch("scripts.host_discovery_agent.detect_host_network_context", return_value=fake_ctx), \
+             patch("scripts.host_discovery_agent._host_onvif_probe", return_value=[]), \
+             patch("scripts.host_discovery_agent._probe_tcp", side_effect=_fake_probe), \
+             patch("scripts.host_discovery_agent._detect_camera_stream_url", return_value="http://10.123.238.116:8080/video"):
+            res = asyncio.run(run_host_discovery("10.123.238.0/24", timeout=1.0))
+
+        ips = [d["ip_address"] for d in res["devices"]]
+        self.assertNotIn("10.123.238.30", ips)
+        self.assertIn("10.123.238.116", ips)
 
 
 if __name__ == "__main__":

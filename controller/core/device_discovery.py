@@ -1,11 +1,14 @@
 import asyncio
 import ipaddress
+import json
 import logging
 import os
 import re
 import socket
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -52,15 +55,12 @@ PROTECTED_DISCOVERY_IPS = {
 }
 
 COMMON_IOT_PORTS = [
-    (554, "rtsp", "cctv_camera", "rtsp_http"),
     (8080, "http_cam", "cctv_camera", "rtsp_http"),
-    (8081, "mjpeg_cam", "cctv_camera", "rtsp_http"),
+    (554, "rtsp", "cctv_camera", "rtsp_http"),
     (8000, "cctv_web", "cctv_camera", "rtsp_http"),
     (4747, "droidcam", "cctv_camera", "rtsp_http"),
-    (8888, "http_cam", "cctv_camera", "rtsp_http"),
     (1883, "mqtt", "iot_sensor", "mqtt"),
     (80, "http_web", "iot_sensor", "http_webhook"),
-    (5000, "iot_rest", "iot_sensor", "http_webhook"),
 ]
 
 
@@ -191,10 +191,117 @@ async def probe_single_host_port(ip: str, port: int, timeout: float = 0.5) -> bo
 
 
 class DiscoveredDeviceList(list):
-    """List of discovered devices annotated with scanned_subnet."""
-    def __init__(self, iterable: Optional[Any] = None, scanned_subnet: str = "") -> None:
+    """List of discovered devices annotated with scanned_subnet and discovery_source."""
+    def __init__(
+        self,
+        iterable: Optional[Any] = None,
+        scanned_subnet: str = "",
+        discovery_source: str = "docker_bridge",
+    ) -> None:
         super().__init__(iterable or [])
         self.scanned_subnet = scanned_subnet
+        self.discovery_source = discovery_source
+
+
+def _get_host_agent_config() -> Tuple[str, str]:
+    url = (os.environ.get("HOST_DISCOVERY_AGENT_URL") or "").strip().rstrip("/")
+    token = (os.environ.get("HOST_AGENT_TOKEN") or "").strip()
+    return url, token
+
+
+async def fetch_host_agent_subnets(timeout: float = 0.6) -> Optional[Dict[str, Any]]:
+    """Queries the optional host-side discovery agent for real Wi-Fi/LAN subnet & neighbors."""
+    agent_url, agent_token = _get_host_agent_config()
+    if not agent_url:
+        return None
+
+    headers = {"Accept": "application/json"}
+    if agent_token:
+        headers["X-Host-Agent-Token"] = agent_token
+
+    def _sync_get() -> Optional[Dict[str, Any]]:
+        req = urllib.request.Request(f"{agent_url}/subnets", headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            payload = json.loads(resp.read().decode("utf-8"))
+            if payload.get("status") == "success" and isinstance(payload.get("data"), dict):
+                return payload["data"]
+        return None
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(None, _sync_get)
+    except Exception as exc:
+        logger.debug("Host discovery agent unavailable for /subnets: %s", exc)
+        return None
+
+
+async def fetch_host_agent_discovery(
+    subnet_cidr: Optional[str] = None,
+    timeout: float = 2.0,
+) -> Optional[DiscoveredDeviceList]:
+    """Delegates Wi-Fi LAN discovery to the host-side agent when running."""
+    agent_url, agent_token = _get_host_agent_config()
+    if not agent_url:
+        return None
+
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if agent_token:
+        headers["X-Host-Agent-Token"] = agent_token
+
+    body_bytes = json.dumps({"subnet": subnet_cidr, "timeout": timeout}).encode("utf-8")
+
+    def _sync_post() -> Dict[str, Any]:
+        req = urllib.request.Request(
+            f"{agent_url}/discover",
+            data=body_bytes,
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    loop = asyncio.get_running_loop()
+    try:
+        payload = await loop.run_in_executor(None, _sync_post)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = json.loads(err_body).get("detail", err_body)
+            except Exception:
+                detail = err_body
+            raise ValueError(detail) from exc
+        logger.debug("Host discovery agent HTTP %s; falling back to container scan.", exc.code)
+        return None
+    except Exception as exc:
+        logger.debug("Host discovery agent unreachable (%s); falling back to container scan.", exc)
+        return None
+
+    if payload.get("status") != "success" or not isinstance(payload.get("data"), dict):
+        return None
+
+    data = payload["data"]
+    raw_devices = data.get("devices") or []
+    scanned_sub = str(data.get("scanned_subnet") or subnet_cidr or "")
+    host_ip = str((data.get("host_context") or {}).get("host_ip") or "").strip()
+    safe_devices: List[Dict[str, Any]] = []
+    for dev in raw_devices:
+        ip_str = str(dev.get("ip_address") or "").strip()
+        if host_ip and ip_str == host_ip:
+            continue
+        try:
+            validate_discovery_ip(ip_str)
+            safe_devices.append(dev)
+        except ValueError:
+            continue
+
+    return DiscoveredDeviceList(
+        safe_devices,
+        scanned_subnet=scanned_sub,
+        discovery_source="host_wifi_agent",
+    )
 
 
 def get_local_lan_ip() -> Optional[str]:
@@ -223,8 +330,11 @@ def get_discovery_subnets_info(
         cleaned = subnet_str.strip()
         try:
             net = ipaddress.ip_network(cleaned, strict=False)
+            cgnat_net = ipaddress.ip_network("100.64.0.0/10")
+            is_lan_space = bool((net.is_private and not net.is_reserved) or net.overlaps(cgnat_net))
             if (
-                net.is_private
+                is_lan_space
+                and not net.is_reserved
                 and not any(net.overlaps(b) for b in BLOCKED_SUBNETS)
                 and not net.overlaps(ipaddress.ip_network("192.168.65.0/24"))
             ):
@@ -234,14 +344,19 @@ def get_discovery_subnets_info(
         except Exception:
             pass
 
-    # 1. Host LAN subnet passed via environment variable (e.g. from docker-compose / host)
-    env_sub = os.environ.get("HOST_LAN_SUBNET") or os.environ.get("LAN_SUBNET")
-    _add_if_valid(env_sub)
+    # 1. Explicit Host LAN subnet override (only when non-empty in environment)
+    env_sub = (os.environ.get("HOST_LAN_SUBNET") or os.environ.get("LAN_SUBNET") or "").strip()
+    if env_sub:
+        _add_if_valid(env_sub)
 
-    # 2. Database registered devices (if real hardware was previously registered)
+    # 2. Database registered devices (prefer ONLINE real hardware subnets first)
     if db and hasattr(db, "list_devices"):
         try:
-            for dev in db.list_devices():
+            devs = sorted(
+                db.list_devices(),
+                key=lambda d: 0 if str(d.get("status", "")).upper() == "ONLINE" else 1,
+            )
+            for dev in devs:
                 ip_str = dev.get("ip_address")
                 if ip_str:
                     try:
@@ -316,7 +431,8 @@ async def scan_lan_subnet(
 
     resolved_cidr = f"{net.network_address}/{net.prefixlen}"
     hosts = list(net.hosts())[:max_hosts]
-    sem = asyncio.Semaphore(100)
+    # Keep concurrency bounded (<= 30) so Docker Desktop VM NAT does not drop TCP SYN probes
+    sem = asyncio.Semaphore(30)
 
     async def _check_host_port(ip_str: str, port_info: Tuple[int, str, str, str]) -> Optional[Dict[str, Any]]:
         port, label, dev_type, proto = port_info
@@ -389,16 +505,22 @@ async def run_lan_discovery(
 ) -> List[Dict[str, Any]]:
     """
     Executes a comprehensive multi-protocol LAN device discovery:
-    1. ONVIF WS-Discovery (UDP 3702) for real IP/CCTV cameras
-    2. Concurrent TCP sweeps for active IoT/CCTV ports on the local network
-    De-duplicates and merges all discovered records. Returns list with .scanned_subnet metadata.
+    0. Prefers the host-side LAN Discovery Agent (host_wifi_agent) when active for fast,
+       unthrottled Wi-Fi sweeps and native ONVIF multicast.
+    1. Falls back to in-container ONVIF WS-Discovery (UDP 3702) and bounded TCP sweeps.
     """
+    # Step 0: Use host-side LAN discovery agent when running (direct host Wi-Fi access)
+    host_result = await fetch_host_agent_discovery(subnet_cidr=subnet_cidr, timeout=timeout)
+    if host_result is not None:
+        return host_result
+
     discovered_map: Dict[str, Dict[str, Any]] = {}
 
+    probe_timeout = max(0.55, min(float(timeout or 0.6), 0.65))
     onvif_task = discover_onvif_cameras(timeout=min(timeout, 2.0))
     subnet_task = scan_lan_subnet(
         subnet_cidr=subnet_cidr,
-        timeout=0.35,
+        timeout=probe_timeout,
         max_hosts=254,
         db=db,
         client_host=client_host,

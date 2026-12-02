@@ -1990,13 +1990,16 @@
                         <p class="text-[11px] text-slate-400">Scans local Wi-Fi / Ethernet using ONVIF WS-Discovery &amp; IoT port sweeps</p>
                     </div>
                 </div>
-                <button onclick="closeDiscoverModal()" class="text-slate-400 hover:text-white px-2 py-1 rounded hover:bg-slate-800">✕</button>
+                <div class="flex items-center space-x-2">
+                    <span id="discover-agent-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">Checking host...</span>
+                    <button onclick="closeDiscoverModal()" class="text-slate-400 hover:text-white px-2 py-1 rounded hover:bg-slate-800">✕</button>
+                </div>
             </div>
             <div class="p-5 space-y-4 text-xs">
                 <!-- Subnet selector & scan button -->
                 <div class="space-y-1.5">
                     <div class="flex items-center gap-2">
-                        <input id="discover-subnet-input" type="text" placeholder="Subnet (e.g. 10.165.174.0/24 - auto-detected)" class="flex-1 px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono text-[11px] focus:outline-none focus:border-sky-500" />
+                        <input id="discover-subnet-input" type="text" placeholder="Subnet CIDR or single IP (e.g. 192.168.1.0/24 or 100.92.53.121)" class="flex-1 px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono text-[11px] focus:outline-none focus:border-sky-500" />
                         <button id="btn-start-discover" onclick="startDeviceDiscovery()" class="px-4 py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-semibold flex items-center space-x-1.5 transition-colors solid-accent-btn">
                             <span>🔍 Scan Now</span>
                         </button>
@@ -2072,11 +2075,11 @@
                 <div class="grid grid-cols-3 gap-3">
                     <div class="col-span-2">
                         <label class="block text-slate-300 font-semibold mb-1">Device IP Address (LAN)</label>
-                        <input id="dev-input-ip" type="text" required placeholder="e.g. 192.168.1.50" class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
+                        <input id="dev-input-ip" type="text" required oninput="syncDeviceDefaults()" placeholder="e.g. 192.168.1.50" class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
                     </div>
                     <div>
                         <label class="block text-slate-300 font-semibold mb-1">TCP Port</label>
-                        <input id="dev-input-port" type="number" min="1" max="65535" value="554" required class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
+                        <input id="dev-input-port" type="number" min="1" max="65535" value="8080" required oninput="syncDeviceDefaults()" class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
                     </div>
                 </div>
                 <div>
@@ -2084,8 +2087,8 @@
                     <input id="dev-input-topic" type="text" placeholder="e.g. home/cameras/front_gate" class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
                 </div>
                 <div>
-                    <label class="block text-slate-300 font-semibold mb-1">HTTP / MJPEG Snapshot URL (Optional for Cameras)</label>
-                    <input id="dev-input-snapshot" type="url" placeholder="e.g. http://192.168.1.50/snap.jpg" class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
+                    <label class="block text-slate-300 font-semibold mb-1">HTTP / MJPEG Video or Snapshot URL (Optional for Cameras)</label>
+                    <input id="dev-input-snapshot" type="url" oninput="this.dataset.userEdited='1'" placeholder="e.g. http://192.168.1.50:8080/video" class="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-200 font-mono focus:outline-none focus:border-emerald-500" />
                 </div>
 
                 <div id="add-device-error" class="hidden p-2.5 rounded bg-rose-950/60 border border-rose-800 text-rose-300 font-mono text-[11px]"></div>
@@ -2231,7 +2234,7 @@
     </div><!-- /#main-dashboard-app -->
 
     <!-- SOC Terminal JS Client -->
-    <script src="/static/app.js?v=3.1.1"></script>
+    <script src="/static/app.js?v=3.1.3"></script>
 </body>
 </html>
 

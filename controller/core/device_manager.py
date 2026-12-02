@@ -314,13 +314,33 @@ class RealDeviceManager:
 
     def update_device_name(self, device_id: str, new_name: str) -> Dict[str, Any]:
         """Updates the friendly display name of an existing registered device."""
+        return self.update_device(device_id, new_name=new_name)
+
+    def update_device(
+        self,
+        device_id: str,
+        new_name: Optional[str] = None,
+        snapshot_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Updates friendly display name and/or SSRF-validated snapshot/stream URL."""
         rec = self.db.get_device(device_id, include_secret=False)
         if not rec:
             raise KeyError(f"Device '{device_id}' not found.")
-        clean_name = (new_name or "").strip()[:80]
-        if not clean_name:
-            raise ValueError("Device display name cannot be empty.")
-        self.db.update_device_name(device_id, clean_name)
+
+        clean_name: Optional[str] = None
+        if new_name is not None:
+            clean_name = new_name.strip()[:80]
+            if not clean_name:
+                raise ValueError("Device display name cannot be empty.")
+
+        clean_snapshot: Optional[str] = None
+        if snapshot_url is not None:
+            clean_snapshot = self.validate_snapshot_url(snapshot_url)
+
+        if clean_name is None and clean_snapshot is None:
+            raise ValueError("At least one field ('name' or 'snapshot_url') must be provided.")
+
+        self.db.update_device_details(device_id, name=clean_name, snapshot_url=clean_snapshot)
         updated = self.db.get_device(device_id, include_secret=False)
         return self.sanitize_device_for_api(updated)
 

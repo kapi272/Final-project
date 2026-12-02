@@ -44,7 +44,7 @@ class TestDashboardUI(unittest.TestCase):
         self.assertIn("drill-modal", body)
         self.assertIn("webhook-url-input", body)
         self.assertIn("webhook-status-badge", body)
-        self.assertIn("/static/app.js?v=3.1.1", body)
+        self.assertIn("/static/app.js?v=3.1.3", body)
         self.assertIn("login-screen", body)
         self.assertIn("workspace-panel-users", body)
         self.assertIn("auth-operator-pill", body)

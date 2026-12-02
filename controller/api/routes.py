@@ -19,7 +19,12 @@ from controller.core.auth import (
     InvalidCredentials,
     RateLimitExceeded,
 )
-from controller.core.device_discovery import get_default_discovery_subnet, get_discovery_subnets_info, run_lan_discovery
+from controller.core.device_discovery import (
+    fetch_host_agent_subnets,
+    get_default_discovery_subnet,
+    get_discovery_subnets_info,
+    run_lan_discovery,
+)
 from controller.core.device_manager import RealDeviceManager
 from controller.core.detector import IntrusionDetector
 from controller.core.models import CowrieEvent, MitigationRecord
@@ -127,7 +132,8 @@ class DeviceBlockRequest(BaseModel):
 
 
 class DeviceUpdateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100, description="Friendly display name for the IoT/CCTV device")
+    name: Optional[str] = Field(None, min_length=1, max_length=100, description="Friendly display name for the IoT/CCTV device")
+    snapshot_url: Optional[str] = Field(None, max_length=512, description="Optional HTTP/HTTPS CCTV snapshot or MJPEG video URL")
 
 
 class DeviceIngestRequest(BaseModel):
@@ -1114,14 +1120,34 @@ async def execute_watchdog_drill(request: Request) -> Dict[str, Any]:
 
 @router.get("/devices/subnets")
 async def get_discovery_subnets_endpoint(request: Request) -> Dict[str, Any]:
-    """Returns the primary detected LAN subnet and candidate subnets for discovery."""
+    """Returns live host Wi-Fi subnet (via Host Agent if active) and candidate LAN subnets."""
     detector = get_detector(request)
     client_host = request.client.host if request.client else None
     default_sub, candidates = get_discovery_subnets_info(db=detector.db, client_host=client_host)
+
+    host_meta = await fetch_host_agent_subnets()
+    host_connected = False
+    host_iface = ""
+    host_ip = ""
+    if host_meta and host_meta.get("default_subnet"):
+        host_connected = True
+        host_iface = str(host_meta.get("interface") or "")
+        host_ip = str(host_meta.get("host_ip") or "")
+        host_default = str(host_meta["default_subnet"])
+        merged: List[str] = []
+        for s in [host_default] + list(host_meta.get("candidate_subnets") or []) + candidates:
+            if s and s not in merged:
+                merged.append(s)
+        default_sub = host_default
+        candidates = merged
+
     return make_response(
         data={
             "default_subnet": default_sub,
             "candidate_subnets": candidates,
+            "host_agent_connected": host_connected,
+            "host_interface": host_iface,
+            "host_ip": host_ip,
         }
     )
 
@@ -1131,16 +1157,20 @@ async def discover_devices_on_lan(
     request: Request,
     payload: Optional[DeviceDiscoverRequest] = Body(default=None),
 ) -> Dict[str, Any]:
-    """Scans local network via ONVIF WS-Discovery and IoT port sweeps to auto-discover hardware."""
+    """Scans local network via Host Wi-Fi Agent (preferred) or in-container ONVIF/TCP sweep."""
     subnet = payload.subnet if payload else None
     timeout = payload.timeout if payload else 2.0
     detector = get_detector(request)
     client_host = request.client.host if request.client else None
-    resolved_sub = (
-        subnet.strip()
-        if (subnet and str(subnet).strip())
-        else get_default_discovery_subnet(db=detector.db, client_host=client_host)
-    )
+
+    if subnet and str(subnet).strip():
+        resolved_sub = str(subnet).strip()
+    else:
+        host_meta = await fetch_host_agent_subnets()
+        if host_meta and host_meta.get("default_subnet"):
+            resolved_sub = str(host_meta["default_subnet"])
+        else:
+            resolved_sub = get_default_discovery_subnet(db=detector.db, client_host=client_host)
 
     try:
         devices = await run_lan_discovery(
@@ -1150,8 +1180,14 @@ async def discover_devices_on_lan(
             client_host=client_host,
         )
         scanned_sub = getattr(devices, "scanned_subnet", "") or resolved_sub
+        source = getattr(devices, "discovery_source", "docker_bridge")
         return make_response(
-            data={"devices": devices, "count": len(devices), "scanned_subnet": scanned_sub},
+            data={
+                "devices": devices,
+                "count": len(devices),
+                "scanned_subnet": scanned_sub,
+                "discovery_source": source,
+            },
             message=f"LAN discovery complete for {scanned_sub}. Found {len(devices)} candidate device(s).",
         )
     except ValueError as exc:
@@ -1205,11 +1241,15 @@ async def update_registered_device_name(
     payload: DeviceUpdateRequest,
     request: Request,
 ) -> Dict[str, Any]:
-    """Updates the friendly display name of a registered IoT/CCTV device."""
+    """Updates display name and/or SSRF-validated stream URL of a registered IoT/CCTV device."""
     device_manager = get_device_manager(request)
     broadcaster = get_broadcaster(request)
     try:
-        updated = device_manager.update_device_name(device_id, payload.name)
+        updated = device_manager.update_device(
+            device_id,
+            new_name=payload.name,
+            snapshot_url=payload.snapshot_url,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1218,7 +1258,7 @@ async def update_registered_device_name(
     await broadcaster.broadcast("device_updated", updated)
     return make_response(
         data={"device": updated},
-        message=f"Device '{device_id}' renamed to '{payload.name.strip()}'.",
+        message=f"Device '{device_id}' updated successfully.",
     )
 
 
