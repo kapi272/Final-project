@@ -214,6 +214,40 @@ def detect_host_network_context() -> Dict[str, Any]:
                     net = ipaddress.IPv4Network(m_cidr.group(1), strict=False)
                     if _is_valid_lan_subnet(net):
                         primary_subnet = f"{net.network_address}/{net.prefixlen}"
+
+        elif sys_name == "Windows":
+            ipcfg = subprocess.run(
+                ["ipconfig"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            current_adapter = ""
+            pending_ip: Optional[str] = None
+            for raw_line in (ipcfg.stdout or "").splitlines():
+                line = raw_line.strip()
+                if raw_line and not raw_line.startswith(" ") and raw_line.endswith(":"):
+                    current_adapter = raw_line.rstrip(":").strip()
+                    pending_ip = None
+                ip_m = re.search(r"IPv4 Address[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", line, re.IGNORECASE)
+                if ip_m:
+                    cand = ip_m.group(1)
+                    if _is_valid_lan_ip(cand):
+                        pending_ip = cand
+                mask_m = re.search(r"Subnet Mask[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", line, re.IGNORECASE)
+                if mask_m and pending_ip and not host_ip:
+                    mask_ip = mask_m.group(1)
+                    try:
+                        net = ipaddress.IPv4Network(f"{pending_ip}/{mask_ip}", strict=False)
+                        if _is_valid_lan_subnet(net):
+                            host_ip = pending_ip
+                            primary_subnet = f"{net.network_address}/{net.prefixlen}"
+                            iface = current_adapter or "Ethernet/Wi-Fi"
+                            break
+                    except ValueError:
+                        pass
     except Exception as exc:
         logger.debug("OS route interface lookup fallback: %s", exc)
 
@@ -524,8 +558,13 @@ class HostAgentHandler(BaseHTTPRequestHandler):
 
     def _is_authorized(self) -> bool:
         try:
-            peer = ipaddress.ip_address(self.client_address[0])
-            if not any(peer in net for net in ALLOWED_CLIENT_NETS):
+            peer_str = str(self.client_address[0]).split("%", 1)[0].strip()
+            peer = ipaddress.ip_address(peer_str)
+            if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+                peer = peer.ipv4_mapped
+                peer_str = str(peer)
+            allowed = any(peer in net for net in ALLOWED_CLIENT_NETS) or (peer_str in get_cached_host_ips())
+            if not allowed:
                 return False
         except ValueError:
             return False

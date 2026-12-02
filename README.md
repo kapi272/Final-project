@@ -7,7 +7,7 @@ An autonomous, containerized host-level IoT cyber defense testbed and Security O
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose%20v2+-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 [![Release: v3.1.1-SOC](https://img.shields.io/badge/Release-v3.1.1--SOC-blue)](./)
 [![Reaction SLA](https://img.shields.io/badge/Mitigation%20Latency-~2.0%20ms-emerald)](./context/specs/06-red-team-simulation.md)
-[![Tests Passing](https://img.shields.io/badge/Tests-111%2F111%20Passing-brightgreen)](./tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-120%2F120%20Passing-brightgreen)](./tests/)
 
 ---
 
@@ -41,9 +41,9 @@ Make sure the following requirements are met before setting up the project on an
 | **Linux Capabilities (`NET_ADMIN`)** | Provided via `docker-compose.yml` | Allows `iot_defense_controller` to manage the `IOT_DEFENSE_BLOCKLIST` `iptables` chain inside the controller container (host OS does **not** need native `iptables`) |
 | **Web Browser & Network** | Modern Chromium/Firefox/Safari + Internet on first boot | First build pulls base Docker images (~2 GB disk free); browser loads Tailwind CSS CDN (`https://cdn.tailwindcss.com`) |
 
-### 2. Optional Host Python (Only for CLI Attacks or Running Tests Outside Docker)
-- **Python 3.11+ (stdlib only):** Enough to run `python3 tests/attacker_sim.py --all` against the running containers.
-- **Python 3.11+ with Virtual Environment (`controller/requirements.txt` + `httpx`):** Required only to run the **111-test `unittest` suite** natively on your host machine or run `controller/main.py` locally (`httpx` is required by Starlette's `TestClient`).
+### 2. Optional Host Python (Recommended for Live LAN Auto-Discovery, Real Attacker Perimeter & Running Tests)
+- **Python 3.11+ (stdlib only):** Powers the **Host Wi-Fi LAN Discovery & Perimeter Gatekeeper** (`scripts/host_discovery_agent.py`, launched automatically by `./start.sh` on macOS/Linux or `.\start.ps1` on Windows) as well as CLI attacks (`python3 tests/attacker_sim.py --all`).
+- **Python 3.11+ with Virtual Environment (`controller/requirements.txt` + `httpx`):** Required only to run the **120-test `unittest` suite** natively on your host machine or run `controller/main.py` locally (`httpx` is required by Starlette's `TestClient`).
 
 ### 3. Host Ports Used
 Ensure these ports are free before starting the stack:
@@ -51,9 +51,12 @@ Ensure these ports are free before starting the stack:
 | Port | Protocol | Service | External LAN Firewall Note (`Live Mode`) |
 | :--- | :--- | :--- | :--- |
 | **`8050`** | TCP / HTTP | SOC Dashboard, REST API, SSE Stream & Device Webhooks | Allow inbound if physical IoT hardware pushes HTTP webhooks |
-| **`1883`** | TCP / MQTT | Eclipse Mosquitto Broker (`home/#`) | Allow inbound if ESP32/RPi devices publish MQTT telemetry |
-| **`2222`** | TCP / SSH | Cowrie Deception Honeypot (SSH Decoy) | Allow inbound to capture live LAN / Kali Linux SSH probes |
-| **`2223`** | TCP / Telnet | Cowrie Deception Honeypot (Telnet Decoy) | Exposed via Compose; verify Telnet is enabled in Cowrie config if testing Telnet |
+| **`8051`** | TCP / HTTP | Host Wi-Fi Discovery & Perimeter Control Agent (`./start.sh` / `.\start.ps1`) | Bound locally for authenticated Docker controller bridge callbacks |
+| **`1883`** | TCP / MQTT | Eclipse Mosquitto Broker (`home/#`) & Perimeter MQTT Gatekeeper | Allow inbound for external ESP32/RPi MQTT telemetry & trap inspection |
+| **`2222`** | TCP / SSH | Cowrie Deception Honeypot (SSH Decoy, HAProxy v1 attribution) | Allow inbound to capture live LAN / Kali Linux SSH probes & brute-force (`root/socdemo` shell decoy) |
+| **`2223`** | TCP / Telnet | Cowrie Deception Honeypot (Telnet Decoy enabled, HAProxy v1 attribution) | Allow inbound to capture Telnet IoT botnet brute-force |
+| **`8088`** | TCP / HTTP | Guarded Camera Gateway Proxy (when Host Agent is active) | Forwards live MJPEG/HTTP CCTV streams & quarantines targeted cameras |
+| **`8554`** | TCP / RTSP | Guarded RTSP Camera Gateway Proxy (when Host Agent is active) | Monitors RTSP sweeps/brute-force & triggers camera containment |
 
 ---
 
@@ -71,28 +74,39 @@ cd Final-project
 2. **Verify Docker Socket & File Sharing:**
    - Open **Docker Desktop → Settings → Advanced** and confirm **"Allow the default Docker socket to be used"** is enabled (`/var/run/docker.sock`).
    - Open **Docker Desktop → Settings → Resources → File Sharing** and verify your workspace parent folder is shared so `./controller`, `./data`, and `./honeypot/logs` mount cleanly.
-3. **Start the 7-Container Stack:**
-   ```bash
-   docker compose up -d --build
-   docker compose ps
-   ```
+3. **Start & Stop the Stack:**
+   * **Full Mode (Recommended — Host Wi-Fi Auto-Discovery + Real Attacker IP Perimeter + Camera Guard Gateway):**
+     ```bash
+     ./start.sh        # Starts 7 containers + Host Discovery/Perimeter Agent
+     ./stop.sh         # Stops Host Agent + Docker containers cleanly
+     ```
+   * **Container-Only Mode (No Host Python Required):**
+     ```bash
+     docker compose up -d --build
+     docker compose down
+     ```
 4. **Open the Dashboard:** Visit **`http://localhost:8050`**.
 5. **macOS Note for `Live Mode` Real Hardware / Kali:**
-   - Find your Mac's Wi-Fi IP (`ipconfig getifaddr en0`) so real cameras, ESP32 nodes, or Kali Linux VMs on the same Wi-Fi/hotspot can reach `http://<MAC_LAN_IP>:8050`, `mqtt://<MAC_LAN_IP>:1883`, and `ssh://<MAC_LAN_IP>:2222`.
-   - Optionally override `HOST_LAN_SUBNET` before starting (e.g., `HOST_LAN_SUBNET=192.168.1.0/24 docker compose up -d`).
+   - `./start.sh` automatically detects your active Wi-Fi interface/subnet (`en0`), preserves real external attacker IPs (e.g. Kali Linux) past macOS Docker Desktop NAT via HAProxy PROXY v1, enforces real host-level drops synced with **Reset Database**, and exposes the Guarded Camera Gateway on `:8088` / `:8554`.
 
-### Option B: Windows 10 / 11 (WSL 2 + Docker Desktop)
+### Option B: Windows 10 / 11 (Native PowerShell OR WSL 2 + Docker Desktop)
 
-1. **Enable WSL 2 (Recommended):** Open **PowerShell as Administrator** and run `wsl --install`, reboot if prompted, and finish Ubuntu setup.
-2. **Install Docker Desktop for Windows:** Confirm **"Use the WSL 2 based engine"** is checked and enable **WSL Integration** for your Ubuntu distro.
-3. **Clone & Boot Stack:**
-   > **Tip:** Cloning inside WSL 2 (`~/Final-project`) avoids CRLF line-ending and volume permission issues on `./honeypot/logs` and `./data`.
-   ```bash
-   docker compose up -d --build
-   docker compose ps
-   ```
-4. **Open the Dashboard:** Visit **`http://localhost:8050`**.
-5. **Windows Note for `Live Mode`:** Set your Wi-Fi network profile to **Private**, allow inbound ports `8050`, `1883`, `2222`, `2223` in Windows Defender Firewall, and use WSL 2 **Mirrored networking** (`networkingMode=mirrored`) or `netsh interface portproxy` if external LAN devices need access.
+1. **Install Docker Desktop for Windows:** Download from [docker.com](https://www.docker.com/products/docker-desktop/) (uses WSL 2 backend automatically on modern Windows 10/11).
+2. **Start & Stop Natively in Windows PowerShell (No `.sh` Compatibility Layer Required):**
+   * **Full Mode (Recommended — Native PowerShell Launcher + Host Wi-Fi Agent):**
+     ```powershell
+     .\start.ps1       # Starts 7 containers + Host Wi-Fi Discovery & Perimeter Agent
+     .\stop.ps1        # Stops Host Agent + Docker containers cleanly
+     ```
+     *(If PowerShell blocks local scripts on first run, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.)*
+   * **Container-Only Mode (Works in PowerShell, CMD, or WSL 2):**
+     ```powershell
+     docker compose up -d --build
+     docker compose down
+     ```
+   * *(Optional) Using WSL 2 / Git Bash:* You may also clone inside WSL 2 (`~/Final-project`) and use `./start.sh` / `./stop.sh`.
+3. **Open the Dashboard:** Visit **`http://localhost:8050`**.
+4. **Windows Note for `Live Mode`:** Set your Wi-Fi network profile to **Private**, allow inbound TCP ports `8050, 1883, 2222, 2223, 8088, 8554` in Windows Defender Firewall so external phones, cameras, and Kali VMs on your Wi-Fi can connect.
 
 ### Option C: Linux (Ubuntu / Debian / Fedora)
 
@@ -104,13 +118,19 @@ cd Final-project
    sudo usermod -aG docker "$USER"
    newgrp docker
    ```
-2. **Boot Stack:**
-   ```bash
-   mkdir -p data honeypot/logs
-   docker compose up -d --build
-   docker compose ps
-   ```
-3. **Open the Dashboard:** Visit **`http://localhost:8050`** (allow ports `8050,1883,2222,2223/tcp` via `ufw` if using `Live Mode`).
+2. **Start & Stop the Stack:**
+   * **Full Mode (Recommended — Host Wi-Fi Auto-Discovery + Perimeter Gatekeeper):**
+     ```bash
+     ./start.sh        # host.docker.internal maps via extra_hosts host-gateway automatically
+     ./stop.sh
+     ```
+   * **Container-Only Mode:**
+     ```bash
+     mkdir -p data honeypot/logs
+     docker compose up -d --build
+     docker compose down
+     ```
+3. **Open the Dashboard:** Visit **`http://localhost:8050`** (if `ufw` is enabled in `Live Mode`, allow ports `8050,1883,2222,2223,8088,8554/tcp`).
 
 ---
 
@@ -140,8 +160,15 @@ cd Final-project
 
 ## Quick Start & Demo Login
 
-### 1. Start the 7-Container Stack
+### 1. Start the Stack
 ```bash
+# macOS / Linux (Full Live Discovery + Host Perimeter + Camera Guard):
+./start.sh
+
+# Windows PowerShell (Native equivalent — no .sh compatibility layer needed):
+.\start.ps1
+
+# Or pure containers on any OS:
 docker compose up -d
 ```
 
@@ -164,16 +191,18 @@ Default seeded operator accounts (with 1-click Quick Demo pills on the login scr
 python3 tests/attacker_sim.py --all
 ```
 
-### 5. Stop Containers (Preserves `./data/defense_history.db`)
+### 5. Stop Services cleanly (Preserves `./data/defense_history.db`)
 ```bash
-docker compose down
+./stop.sh        # macOS / Linux
+.\stop.ps1       # Windows PowerShell
+# Or container-only: docker compose down
 ```
 
 ---
 
 ## Automated Test Suite
 
-The automated suite contains **111 unit & integration tests** across **11 test modules** covering detection sliding windows, SQLite WAL concurrency, SSRF guards, Scrypt auth & RBAC, STIX 2.1 bundles, webhook dispatch, CoAP/RTSP decoys, self-healing watchdogs, Splunk status probing, UI security headers, and closed-loop mitigation latency benchmarks.
+The automated suite contains **120 unit & integration tests** across **12 test modules** covering detection sliding windows, SQLite WAL concurrency, SSRF guards, Host Perimeter Proxy & Camera Gateway containment, Scrypt auth & RBAC, STIX 2.1 bundles, webhook dispatch, CoAP/RTSP decoys, self-healing watchdogs, Splunk status probing, UI security headers, and closed-loop mitigation latency benchmarks.
 
 **macOS / Linux (`bash` / `zsh`):**
 ```bash
@@ -221,6 +250,8 @@ All architectural decisions, invariants, presentations, and build plans are orga
 ├── CLAUDE.md                                     # Claude Code entry point referencing AGENTS.md
 ├── README.md                                     # Project guide, setup, architecture & repository map
 ├── docker-compose.yml                            # 7-service orchestration (iot_production_net + iot_quarantine_net)
+├── start.sh / stop.sh                            # macOS & Linux wrappers launching Host Discovery/Perimeter Agent + stack
+├── start.ps1 / stop.ps1                          # Native Windows PowerShell launchers (no Bash/WSL needed)
 ├── config/
 │   └── mosquitto/
 │       ├── acl.conf                              # Role-separated MQTT topic ACLs & honey-topic rules
@@ -261,9 +292,10 @@ All architectural decisions, invariants, presentations, and build plans are orga
 │   │   ├── __init__.py
 │   │   ├── allowlist.py                          # Protected IP / gateway validation & spoofing guard
 │   │   ├── firewall.py                           # Netfilter iptables IOT_DEFENSE_BLOCKLIST driver
+│   │   ├── host_perimeter.py                     # Sync client bridging firewall bans/unbans/resets to host agent
 │   │   └── quarantine.py                         # Docker SDK bridge isolation & dynamic node discovery
 │   ├── static/
-│   │   ├── app.js                                # Vanilla ES6+ SOC dashboard client (v3.1.1)
+│   │   ├── app.js                                # Vanilla ES6+ SOC dashboard client (v3.1.5)
 │   │   └── images/
 │   │       ├── architecture_overview.jpg         # Closed-loop defense pipeline illustration
 │   │       └── dual_mode_comparison.jpg          # Simulated vs Live operating modes illustration
@@ -275,7 +307,11 @@ All architectural decisions, invariants, presentations, and build plans are orga
 │   ├── Autonomous_IoT_Cyber_Defense_v3.1.1_Presentation.pptx
 │   └── Autonomous_IoT_Cyber_Defense_v3.1.1_White_Professional.pptx
 ├── honeypot/
+│   ├── userdb.txt                                # Cowrie decoy credential rules (rejects wordlists; allows root/socdemo)
 │   └── logs/                                     # Shared Cowrie JSON log mount (runtime JSONL files gitignored)
+├── scripts/
+│   ├── host_discovery_agent.py                   # Cross-platform LAN Wi-Fi ONVIF/TCP agent (port 8051)
+│   └── host_perimeter_proxy.py                   # Host gatekeeper (2222 SSH, 2223 Telnet, 1883 MQTT, 8088/8554 Cam Guard)
 ├── simulators/
 │   ├── bulb/
 │   │   ├── Dockerfile
@@ -293,7 +329,8 @@ All architectural decisions, invariants, presentations, and build plans are orga
     ├── test_decoy_services.py                    # CoAP & RTSP decoy protocol tests (8 tests)
     ├── test_detection_engine.py                  # Sliding-window detector & SQLite WAL tests (17 tests)
     ├── test_end_to_end_pipeline.py               # Sub-second mitigation latency benchmark tests (2 tests)
-    ├── test_live_mode_and_devices.py             # Simulated/Live toggle, ONVIF discovery, SSRF & MQTT tests (17 tests)
+    ├── test_host_perimeter.py                    # Host Perimeter Gatekeeper, Camera Guard & Reset DB sync tests (7 tests)
+    ├── test_live_mode_and_devices.py             # Simulated/Live toggle, ONVIF discovery, SSRF & MQTT tests (19 tests)
     ├── test_mitigation_drivers.py                # Allowlist, Netfilter & Docker quarantine driver tests (11 tests)
     ├── test_mqtt_acls_and_auth.py                # Mosquitto ACL & auth tests (5 tests)
     ├── test_stix_and_webhooks.py                 # STIX 2.1, webhook SSRF & Splunk SIEM probe tests (11 tests)
