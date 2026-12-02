@@ -1,7 +1,7 @@
 from collections import deque
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from controller.core.db import DefenseDatabase
 from controller.core.models import CowrieEvent, MitigationRecord
@@ -44,6 +44,32 @@ MAX_MQTT_PAYLOAD_BYTES: int = 32 * 1024  # 32 KB
 DEFAULT_MQTT_RATE_LIMIT: int = 20  # Max 20 msgs in 5s
 DEFAULT_MQTT_RATE_WINDOW: float = 5.0
 
+IGNORED_COWRIE_LIFECYCLE_EVENTS = frozenset({
+    "cowrie.client.kex",
+    "cowrie.client.size",
+    "cowrie.client.var",
+    "cowrie.session.params",
+    "cowrie.log.closed",
+    "cowrie.session.closed",
+})
+
+CAMERA_EXPLOIT_PATTERNS: Tuple[str, ...] = (
+    "wget",
+    "curl",
+    "/cgi-bin/",
+    "../",
+    "chmod +x",
+    "rm -rf",
+    "nc -e",
+    "/bin/sh",
+    "/bin/bash",
+    "/etc/passwd",
+    "/etc/shadow",
+    "cmd=",
+    "exec=",
+    "shell",
+)
+
 
 class IntrusionDetector:
     """
@@ -67,8 +93,11 @@ class IntrusionDetector:
         self.time_window_seconds: float = time_window_seconds
         self.on_mitigation_callback = on_mitigation_callback
 
-        # In-memory sliding window: IP -> deque of timestamps
+        # In-memory sliding windows: key -> deque of timestamps
         self._failed_attempts: Dict[str, deque] = {}
+        self._probe_attempts: Dict[str, deque] = {}
+        self._seen_probe_sessions: deque = deque(maxlen=1000)
+        self._camera_probe_times: Dict[str, deque] = {}
         # In-memory sliding window for MQTT publish rates: tracking_key -> deque of timestamps
         self._mqtt_publish_times: Dict[str, deque] = {}
         # In-memory sliding window for CoAP probes: IP -> deque of timestamps
@@ -78,7 +107,7 @@ class IntrusionDetector:
         self._attack_counts: Dict[str, int] = {"brute_force": 0, "exploit": 0, "probe": 0}
         self._username_counts: Dict[str, int] = {}
         self._password_counts: Dict[str, int] = {}
-        self._port_counts: Dict[str, int] = {"2222": 0, "2223": 0, "1883": 0, "5683": 0, "8554": 0}
+        self._port_counts: Dict[str, int] = {"2222": 0, "2223": 0, "1883": 0, "5683": 0, "8088": 0, "8554": 0}
         self._events_history: List[Dict[str, Any]] = []
 
         # Hydrate threat analytics and recent event history from persistent storage
@@ -101,16 +130,20 @@ class IntrusionDetector:
         except Exception as e:
             logger.warning("Could not hydrate IntrusionDetector analytics from database: %s", e)
 
-    def _prune_expired_attempts(self, ip: str, now: float) -> None:
+    def _prune_window(self, bucket: Dict[str, deque], key: str, now: float, window_seconds: Optional[float] = None) -> None:
         """Removes timestamps outside the rolling time window."""
-        queue = self._failed_attempts.get(ip)
+        queue = bucket.get(key)
         if not queue:
             return
-        cutoff = now - self.time_window_seconds
+        cutoff = now - (self.time_window_seconds if window_seconds is None else window_seconds)
         while queue and queue[0] < cutoff:
             queue.popleft()
         if not queue:
-            self._failed_attempts.pop(ip, None)
+            bucket.pop(key, None)
+
+    def _prune_expired_attempts(self, ip: str, now: float) -> None:
+        """Removes failed-login timestamps outside the rolling time window."""
+        self._prune_window(self._failed_attempts, ip, now)
 
     def process_event(self, event: CowrieEvent) -> Optional[MitigationRecord]:
         """
@@ -126,6 +159,18 @@ class IntrusionDetector:
         if self.allowlist.is_ip_protected(src_ip):
             logger.debug("Source IP %s is protected by allowlist; skipping policy evaluation.", src_ip)
             return None
+
+        # Skip noisy Cowrie handshake metadata / teardown events so analytics reflect real attack vectors
+        if event.eventid in IGNORED_COWRIE_LIFECYCLE_EVENTS:
+            return None
+
+        # Deduplicate cowrie.client.version when cowrie.session.connect already recorded this session
+        if event.eventid == "cowrie.client.version" and event.session:
+            if event.session in self._seen_probe_sessions:
+                return None
+
+        if event.eventid == "cowrie.session.connect" and event.session:
+            self._seen_probe_sessions.append(event.session)
 
         # Update telemetry analytics counters
         if event.dst_port:
@@ -149,6 +194,10 @@ class IntrusionDetector:
         elif event.eventid == "cowrie.command.input":
             self._attack_counts["exploit"] = self._attack_counts.get("exploit", 0) + 1
             attack_type = "exploit"
+        elif event.eventid == "cowrie.login.success":
+            attack_type = "brute_force"
+        else:
+            return None
 
         event_record = {
             "timestamp": event.timestamp,
@@ -173,21 +222,14 @@ class IntrusionDetector:
         now = time.time()
         mitigation: Optional[MitigationRecord] = None
 
-        # 1. Evaluate Failed Logins & Rapid Reconnaissance Probes
-        if event.eventid in ["cowrie.login.failed", "cowrie.client.version", "cowrie.session.connect"]:
-            if src_ip not in self._failed_attempts:
-                self._failed_attempts[src_ip] = deque()
-
-            self._failed_attempts[src_ip].append(now)
-            self._prune_expired_attempts(src_ip, now)
-
+        # 1a. Evaluate Repeated Authentication Failures (SSH / Telnet Brute-Force)
+        if event.eventid == "cowrie.login.failed":
+            self._failed_attempts.setdefault(src_ip, deque()).append(now)
+            self._prune_window(self._failed_attempts, src_ip, now)
             attempts_count = len(self._failed_attempts.get(src_ip, []))
-            is_login = event.eventid == "cowrie.login.failed"
-            label = "authentication failure" if is_login else "reconnaissance probe"
 
             logger.info(
-                "Honeypot %s from %s (attempt %d/%d in window).",
-                label,
+                "Honeypot authentication failure from %s (attempt %d/%d in window).",
                 src_ip,
                 attempts_count,
                 self.failed_login_threshold,
@@ -195,10 +237,28 @@ class IntrusionDetector:
 
             if attempts_count >= self.failed_login_threshold:
                 if not self.firewall.is_ip_banned(src_ip):
-                    if is_login:
-                        reason = f"Brute-force attack: {attempts_count} failed logins in {self.time_window_seconds:.0f}s"
-                    else:
-                        reason = f"Reconnaissance sweep: {attempts_count} rapid probes in {self.time_window_seconds:.0f}s"
+                    reason = f"Brute-force attack: {attempts_count} failed logins in {self.time_window_seconds:.0f}s"
+                    mitigation = self._execute_ban(src_ip, reason=reason, severity="HIGH")
+
+        # 1b. Evaluate Rapid Connection / Reconnaissance Sweeps (separate from failed logins)
+        elif event.eventid in ["cowrie.client.version", "cowrie.session.connect"]:
+            # Give real concurrent SSH/Hydra connections headroom to actually submit logins;
+            # simulated sessionless port sweeps keep exact failed_login_threshold parity.
+            probe_threshold = max(self.failed_login_threshold + 5, 10) if event.session else self.failed_login_threshold
+            self._probe_attempts.setdefault(src_ip, deque()).append(now)
+            self._prune_window(self._probe_attempts, src_ip, now)
+            probe_count = len(self._probe_attempts.get(src_ip, []))
+
+            logger.info(
+                "Honeypot reconnaissance probe from %s (probe %d/%d in window).",
+                src_ip,
+                probe_count,
+                probe_threshold,
+            )
+
+            if probe_count >= probe_threshold:
+                if not self.firewall.is_ip_banned(src_ip):
+                    reason = f"Reconnaissance sweep: {probe_count} rapid probes in {self.time_window_seconds:.0f}s"
                     mitigation = self._execute_ban(src_ip, reason=reason, severity="HIGH")
 
         # 2. Evaluate Command Execution (Exploitation & Payload Ingestion)
@@ -428,6 +488,92 @@ class IntrusionDetector:
 
         return None
 
+    def evaluate_camera_gateway_event(
+        self,
+        src_ip: str,
+        dst_port: int,
+        method: str = "",
+        path: str = "/",
+        headers_text: str = "",
+        device_id: Optional[str] = None,
+        has_auth_header: bool = False,
+    ) -> Tuple[Optional[MitigationRecord], str]:
+        """
+        Evaluates inbound HTTP/RTSP Camera Gateway Proxy traffic for exploit injections,
+        credential brute-force attempts, or rapid scanning sweeps against guarded CCTV assets.
+        Returns (MitigationRecord_if_banned, detected_attack_type).
+        """
+        now = time.time()
+        clean_ip = src_ip.strip()
+        if not clean_ip or self.allowlist.is_ip_protected(clean_ip):
+            return None, ""
+
+        lower_req = f"{method} {path} {headers_text}".lower()
+        port_key = str(int(dst_port or 8088))
+        matched_pat = next((pat for pat in CAMERA_EXPLOIT_PATTERNS if pat in lower_req), "")
+
+        attack_type = "probe"
+        reason: Optional[str] = None
+        severity = "HIGH"
+
+        if matched_pat:
+            attack_type = "exploit"
+            severity = "CRITICAL"
+            reason = f"Camera Gateway exploit attempt ('{matched_pat}') against {device_id or 'cctv'} on port {port_key}"
+            self._attack_counts["exploit"] = self._attack_counts.get("exploit", 0) + 1
+        elif has_auth_header or method.upper() in {"DESCRIBE", "SETUP"}:
+            attack_type = "brute_force"
+            self._attack_counts["brute_force"] = self._attack_counts.get("brute_force", 0) + 1
+        else:
+            self._attack_counts["probe"] = self._attack_counts.get("probe", 0) + 1
+
+        self._port_counts[port_key] = self._port_counts.get(port_key, 0) + 1
+        event_record = {
+            "timestamp": now,
+            "src_ip": clean_ip,
+            "dst_port": int(port_key),
+            "eventid": f"camera.{attack_type}",
+            "attack_type": attack_type,
+            "username": device_id or "",
+            "password": "",
+            "input_command": f"{method} {path}".strip()[:120],
+            "message": reason or f"Camera Gateway {method or 'TCP'} {path}",
+        }
+        self._events_history.append(event_record)
+        if len(self._events_history) > 500:
+            self._events_history = self._events_history[-500:]
+        try:
+            self.db.record_threat_event(event_record)
+        except Exception as e:
+            logger.error("Failed to record camera gateway threat event: %s", e)
+
+        if matched_pat:
+            mit = (
+                self._execute_ban(clean_ip, reason=reason, severity=severity)
+                if not self.firewall.is_ip_banned(clean_ip)
+                else MitigationRecord(src_ip=clean_ip, action="IPTABLES_DROP", reason=reason, severity=severity, timestamp=now)
+            )
+            return mit, attack_type
+
+        window_key = f"{clean_ip}:{port_key}"
+        self._camera_probe_times.setdefault(window_key, deque()).append(now)
+        self._prune_window(self._camera_probe_times, window_key, now)
+        burst = len(self._camera_probe_times.get(window_key, []))
+
+        if burst >= self.failed_login_threshold:
+            reason = (
+                f"Camera Gateway {'credential brute-force' if attack_type == 'brute_force' else 'reconnaissance flood'}: "
+                f"{burst} requests to {device_id or 'cctv'} in {int(self.time_window_seconds)}s"
+            )
+            mit = (
+                self._execute_ban(clean_ip, reason=reason, severity="HIGH")
+                if not self.firewall.is_ip_banned(clean_ip)
+                else MitigationRecord(src_ip=clean_ip, action="IPTABLES_DROP", reason=reason, severity="HIGH", timestamp=now)
+            )
+            return mit, attack_type
+
+        return None, attack_type
+
     def _execute_ban(self, ip: str, reason: str, severity: str) -> MitigationRecord:
         """Executes firewall drop rule, records audit log in SQLite, and invokes listeners."""
         logger.warning("AUTONOMOUS MITIGATION TRIGGERED -> Target: %s | Reason: %s", ip, reason)
@@ -468,8 +614,11 @@ class IntrusionDetector:
                 timestamp=time.time(),
             )
             self.db.record_mitigation(record)
-            # Clear in-memory attempt window
+            # Clear in-memory attempt windows
             self._failed_attempts.pop(sanitized_ip, None)
+            self._probe_attempts.pop(sanitized_ip, None)
+            for k in [k for k in self._camera_probe_times if k.startswith(f"{sanitized_ip}:")]:
+                self._camera_probe_times.pop(k, None)
             logger.info("Manual unban completed for %s.", sanitized_ip)
         return success
 
@@ -479,6 +628,8 @@ class IntrusionDetector:
         if success:
             self.db.clear_all_bans()
             self._failed_attempts.clear()
+            self._probe_attempts.clear()
+            self._camera_probe_times.clear()
             record = MitigationRecord(
                 src_ip="0.0.0.0/0",
                 action="RESET_ALL_BANS",
@@ -495,11 +646,15 @@ class IntrusionDetector:
         self.firewall.flush_blocklist()
         self.db.reset_database()
         self._failed_attempts.clear()
+        self._probe_attempts.clear()
+        self._seen_probe_sessions.clear()
+        self._camera_probe_times.clear()
         self._mqtt_publish_times.clear()
+        self._coap_probe_times.clear()
         self._attack_counts = {"brute_force": 0, "exploit": 0, "probe": 0}
         self._username_counts.clear()
         self._password_counts.clear()
-        self._port_counts = {"2222": 0, "2223": 0, "1883": 0}
+        self._port_counts = {"2222": 0, "2223": 0, "1883": 0, "5683": 0, "8088": 0, "8554": 0}
         self._events_history.clear()
         logger.info("Complete system reset: Netfilter rules flushed, database wiped, in-memory analytics cleared.")
         return True

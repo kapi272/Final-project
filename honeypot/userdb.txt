@@ -1,0 +1,9 @@
+# Cowrie Decoy Authentication Database
+# Lines are evaluated top-to-bottom; first match wins.
+# Allow explicit demo credentials so Red-Team operators can test post-auth Terminal Exploits:
+root:x:socdemo
+admin:x:socdemo
+# Reject common dictionary/brute-force guesses so Hydra generates failed-login traps:
+root:x:!*
+admin:x:!*
+*:x:!*

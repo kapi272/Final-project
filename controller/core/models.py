@@ -31,12 +31,18 @@ class CowrieEvent:
         input_cmd = data.get("input")
         message = data.get("message")
 
+        normalized_dst_port = int(dst_port) if dst_port is not None else None
+        if normalized_dst_port == 12222:
+            normalized_dst_port = 2222
+        elif normalized_dst_port == 12223:
+            normalized_dst_port = 2223
+
         return cls(
             eventid=eventid,
             src_ip=src_ip,
             timestamp=time.time(),
             src_port=int(src_port) if src_port is not None else None,
-            dst_port=int(dst_port) if dst_port is not None else None,
+            dst_port=normalized_dst_port,
             session=str(session) if session else None,
             username=str(username) if username else None,
             password=str(password) if password else None,

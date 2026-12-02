@@ -15,7 +15,7 @@ from controller.core.auth import AuthService
 from controller.core.db import DefenseDatabase
 from controller.core.decoy_services import DecoyManager
 from controller.core.device_manager import RealDeviceManager
-from controller.core.detector import IntrusionDetector
+from controller.core.detector import IGNORED_COWRIE_LIFECYCLE_EVENTS, IntrusionDetector
 from controller.core.log_tailer import HoneypotLogTailer
 from controller.core.models import CowrieEvent, MitigationRecord
 from controller.core.mqtt_listener import IoTTelemetryListener
@@ -101,6 +101,10 @@ def create_app(
         """Processes each event from the log tailer and broadcasts raw hit over SSE."""
         if not event or not event.src_ip or detector_instance.allowlist.is_ip_protected(event.src_ip):
             logger.debug("Ignoring honeypot event from protected or loopback IP: %s", getattr(event, "src_ip", None))
+            return
+        if event.eventid in IGNORED_COWRIE_LIFECYCLE_EVENTS:
+            return
+        if event.eventid == "cowrie.client.version" and event.session and event.session in detector_instance._seen_probe_sessions:
             return
         await sse_broadcaster.broadcast("honeypot_hit", event.to_dict())
         detector_instance.process_event(event)
