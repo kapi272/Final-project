@@ -37,6 +37,8 @@ ENV/
 *.db
 *.sqlite3
 data/*.db
+data/.host_agent.*
+data/host_agent.log
 
 # Logs & temp files
 *.log
