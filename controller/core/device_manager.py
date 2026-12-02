@@ -492,7 +492,13 @@ class RealDeviceManager:
             raise ValueError("Camera endpoint did not return a valid image (JPEG/PNG/GIF/WEBP).")
         return raw_bytes, detected
 
-    def block_device(self, device_id: str, detector: Any, reason: str = "Operator logical quarantine") -> Dict[str, Any]:
+    def block_device(
+        self,
+        device_id: str,
+        detector: Any,
+        reason: str = "Operator logical quarantine",
+        ban_device_ip: bool = True,
+    ) -> Dict[str, Any]:
         """Logically quarantines a physical IoT device, drops ingestion, and logs audit history."""
         rec = self.db.get_device(device_id, include_secret=False)
         if not rec:
@@ -501,8 +507,8 @@ class RealDeviceManager:
         self.db.set_device_blocked(device_id, blocked=True, status="QUARANTINED")
         src_ip = str(rec["ip_address"])
 
-        # Apply kernel DROP if non-allowlisted; always record logical quarantine in audit DB
-        if not detector.allowlist.is_ip_protected(src_ip):
+        # Apply kernel DROP if device itself is offending (skip when quarantining defensibly against external attacker)
+        if ban_device_ip and not detector.allowlist.is_ip_protected(src_ip):
             detector.firewall.ban_ip(src_ip)
 
         mit_record = MitigationRecord(

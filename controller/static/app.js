@@ -688,11 +688,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 const user = ev.username || "";
                 const pwd = ev.password ? `(pwd: ${ev.password})` : "";
                 const cmd = ev.input_command ? `cmd: "${ev.input_command}"` : "";
-                const proto = ev.dst_port ? (ev.dst_port === 2223 ? "TELNET:2223" : "SSH:2222") : "SSH:2222";
-                const sev = ev.input_command ? "CRIT" : (ev.eventid && ev.eventid.includes("failed") ? "HIGH" : "WARN");
-                const detail = ev.input_command 
-                    ? `Critical exploit command injection: '${ev.input_command}'`
-                    : (ev.username ? `Auth Failed: [${user} / ${ev.password || ''}] -> ${ev.eventid}` : (ev.message || ev.eventid || "Recon probe hit"));
+                const portProtoMap = { 1883: "MQTT:1883", 2223: "TELNET:2223", 8088: "HTTP_CAM:8088", 8554: "RTSP:8554" };
+                const proto = portProtoMap[ev.dst_port] || ev.protocol || "SSH:2222";
+                const isNonSshHit = proto !== "SSH:2222" && proto !== "TELNET:2223";
+                const sev = (ev.input_command || (ev.eventid && ev.eventid.startsWith("mqtt."))) ? "CRIT" : (ev.eventid && (ev.eventid.includes("failed") || ev.eventid.includes("brute_force")) ? "HIGH" : "WARN");
+                const detail = isNonSshHit
+                    ? `${ev.message || "Perimeter trap triggered"}${ev.input_command ? ` | ${ev.input_command}` : ""}`
+                    : (ev.input_command
+                        ? `Critical exploit command injection: '${ev.input_command}'`
+                        : (ev.username ? `Auth Failed: [${user} / ${ev.password || ''}] -> ${ev.eventid}` : (ev.message || ev.eventid || "Recon probe hit")));
                 appendTerminalLog({
                     stream: "HONEYPOT",
                     category: "honeypot",
@@ -1958,6 +1962,13 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if (dev.snapshot_url) {
                 topWrap.appendChild(createSafeElement("div", `Snapshot: ${dev.snapshot_url}`, "text-[10px] font-mono text-sky-400/80 truncate"));
+            }
+            if (dev.device_type === "cctv_camera" || dev.protocol === "rtsp_http") {
+                topWrap.appendChild(createSafeElement(
+                    "div",
+                    "Gateway Proxy: :8088 (HTTP) • :8554 (RTSP)",
+                    "text-[10px] font-mono text-amber-400/85 truncate"
+                ));
             }
             const seenStr = dev.last_seen ? `Last Seen: ${formatDateTime(dev.last_seen)}` : "Awaiting live traffic or health probe";
             topWrap.appendChild(createSafeElement("div", seenStr, "text-[10px] font-mono text-slate-500"));

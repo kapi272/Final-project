@@ -31,6 +31,7 @@ from controller.core.models import CowrieEvent, MitigationRecord
 from controller.core.stix_exporter import generate_stix_bundle
 from controller.core.watchdog import DefenseWatchdog
 from controller.core.webhook_notifier import WebhookNotifier
+from controller.mitigation.host_perimeter import verify_host_agent_request
 from controller.mitigation.quarantine import QuarantineManager
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,23 @@ class UserCreateRequest(BaseModel):
     full_name: str = Field(..., min_length=1, max_length=100, description="Full display name")
     email: str = Field(..., min_length=3, max_length=120, description="Contact email address")
     role: str = Field("operator", description="Role: admin | operator | analyst")
+
+
+class HostPerimeterMqttEventRequest(BaseModel):
+    src_ip: str = Field(..., description="External client IPv4 or IPv6 observed at host perimeter")
+    dst_port: int = Field(1883, description="Target broker port")
+    topic: str = Field(..., min_length=1, max_length=512, description="MQTT publish topic")
+    payload: str = Field("", description="MQTT publish payload")
+
+
+class HostPerimeterCameraEventRequest(BaseModel):
+    src_ip: str = Field(..., description="External client IPv4 or IPv6 hitting camera gateway proxy")
+    dst_port: int = Field(8088, description="Camera gateway port (8088 HTTP or 8554 RTSP)")
+    device_id: Optional[str] = Field("", description="Protected camera device_id behind the gateway")
+    method: str = Field("", description="HTTP or RTSP method")
+    path: str = Field("/", description="Requested URI path and query")
+    headers_text: str = Field("", description="Bounded request headers snippet")
+    has_auth_header: bool = Field(False, description="Whether Authorization header was present")
 
 
 def _resolve_simulation_targets(
@@ -580,11 +598,15 @@ async def reset_all_bans(request: Request) -> Dict[str, Any]:
 async def reset_database_endpoint(request: Request) -> Dict[str, Any]:
     """Completely purges the audit database history, active bans, and in-memory analytics."""
     detector = get_detector(request)
+    device_manager = get_device_manager(request)
     broadcaster = get_broadcaster(request)
 
     success = detector.reset_full_database()
     if not success:
         raise HTTPException(status_code=500, detail="Failed to reset database.")
+
+    for dev in device_manager.list_devices():
+        await broadcaster.broadcast("device_updated", dev)
 
     await broadcaster.broadcast("database_reset_alert", {
         "message": "Database audit history and analytics completely wiped."
@@ -1409,4 +1431,249 @@ async def ingest_real_device_webhook(
         "mode": getattr(request.app.state, "traffic_mode", "simulated"),
     })
     return make_response(data={"device": updated}, message="Live device telemetry ingested.")
+
+
+async def _quarantine_targeted_device(
+    device_manager: RealDeviceManager,
+    detector: IntrusionDetector,
+    broadcaster: SSEBroadcaster,
+    target_dev: Dict[str, Any],
+    reason: str,
+    timestamp: float,
+    ban_device_ip: bool = False,
+) -> Dict[str, Any]:
+    """Places a targeted real hardware asset into Quarantine and broadcasts SSE updates."""
+    q_result = device_manager.block_device(
+        target_dev["device_id"],
+        detector=detector,
+        reason=reason,
+        ban_device_ip=ban_device_ip,
+    )
+    await broadcaster.broadcast("quarantine_alert", {
+        "container": target_dev["name"],
+        "status": "quarantined",
+        "reason": reason,
+        "timestamp": timestamp,
+        "target_type": "device",
+        "device_id": target_dev["device_id"],
+    })
+    await broadcaster.broadcast("mitigation_alert", q_result["mitigation"])
+    await broadcaster.broadcast("device_updated", q_result["device"])
+    return q_result
+
+
+@router.get("/defense/host-perimeter/bans")
+async def get_host_perimeter_bans(
+    request: Request,
+    x_host_agent_token: Optional[str] = Header(default=None, alias="X-Host-Agent-Token"),
+) -> Dict[str, Any]:
+    """
+    Returns authoritative active banned IPs and guarded live cameras for synchronization
+    with the host-side perimeter gatekeeper (macOS/Linux outside Docker NAT).
+    """
+    if not verify_host_agent_request(x_host_agent_token, request.client.host if request.client else None):
+        raise HTTPException(status_code=403, detail="Unauthorized host agent token.")
+
+    detector = get_detector(request)
+    device_manager = get_device_manager(request)
+    banned_ips = sorted(
+        {
+            str(ip).strip()
+            for ip in (detector.firewall.list_banned_ips() + [b.get("ip_address") for b in detector.db.get_active_bans()])
+            if ip
+        }
+    )
+    protected_cameras = [
+        {
+            "device_id": dev["device_id"],
+            "name": dev["name"],
+            "ip_address": dev["ip_address"],
+            "port": int(dev.get("port") or 8080),
+            "snapshot_url": dev.get("snapshot_url") or "",
+            "blocked": bool(dev.get("blocked")),
+            "status": dev.get("status") or "MONITORING",
+        }
+        for dev in device_manager.list_devices()
+        if dev.get("device_type") == "cctv_camera" or dev.get("protocol") == "rtsp_http"
+    ]
+    return make_response(
+        data={"banned_ips": banned_ips, "protected_cameras": protected_cameras},
+        message=f"Synchronized {len(banned_ips)} active blocklist IP(s) and {len(protected_cameras)} guarded camera(s).",
+    )
+
+
+@router.post("/defense/host-perimeter/mqtt-event")
+async def ingest_host_perimeter_mqtt_event(
+    payload: HostPerimeterMqttEventRequest,
+    request: Request,
+    x_host_agent_token: Optional[str] = Header(default=None, alias="X-Host-Agent-Token"),
+) -> Dict[str, Any]:
+    """
+    Evaluates real external LAN MQTT publishes forwarded with their true client IP by
+    the host-side perimeter proxy before reaching Mosquitto inside Docker NAT.
+    """
+    if not verify_host_agent_request(x_host_agent_token, request.client.host if request.client else None):
+        raise HTTPException(status_code=403, detail="Unauthorized host agent token.")
+
+    try:
+        clean_ip = str(ipaddress.ip_address(payload.src_ip.strip()))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid source IP '{payload.src_ip}': {exc}") from exc
+
+    detector = get_detector(request)
+    device_manager = get_device_manager(request)
+    broadcaster = get_broadcaster(request)
+
+    if detector.allowlist.is_ip_protected(clean_ip):
+        return make_response(data={"blocked": False, "protected": True})
+
+    if detector.firewall.is_ip_banned(clean_ip):
+        return make_response(
+            data={"blocked": True, "action": "IPTABLES_DROP", "reason": "Source IP is already in active blocklist."}
+        )
+
+    matched_dev, _ = device_manager.match_mqtt_message(payload.topic, payload.payload)
+    if matched_dev is None:
+        lowered_topic = payload.topic.lower()
+        lowered_body = payload.payload.lower()
+        for dev in device_manager.list_devices():
+            dev_id = str(dev.get("device_id") or "").lower()
+            dev_ip = str(dev.get("ip_address") or "").strip()
+            if (
+                dev_ip == clean_ip
+                or (dev_id and (dev_id in lowered_topic or dev_id in lowered_body))
+                or (dev_ip and (dev_ip in lowered_topic or dev_ip in lowered_body))
+            ):
+                matched_dev = dev
+                break
+
+    device_id = matched_dev["device_id"] if matched_dev else None
+    mitigation = detector.evaluate_mqtt_message(
+        topic=payload.topic,
+        payload=payload.payload,
+        src_ip=clean_ip,
+        device_id=device_id,
+    )
+
+    if mitigation is not None:
+        ts = mitigation.timestamp
+        await broadcaster.broadcast("honeypot_hit", {
+            "eventid": "mqtt.honey_topic" if detector.is_honey_topic(payload.topic) else "mqtt.exploit",
+            "src_ip": clean_ip,
+            "dst_port": 1883,
+            "protocol": "MQTT:1883",
+            "username": device_id or "",
+            "input_command": f"{payload.topic}: {payload.payload[:80]}".strip(": "),
+            "message": mitigation.reason,
+            "timestamp": ts,
+        })
+
+        quarantined_device_id = None
+        if matched_dev is not None:
+            quarantined_device_id = matched_dev["device_id"]
+            await _quarantine_targeted_device(
+                device_manager=device_manager,
+                detector=detector,
+                broadcaster=broadcaster,
+                target_dev=matched_dev,
+                reason=f"Targeted MQTT threat from {clean_ip}: {mitigation.reason}",
+                timestamp=ts,
+                ban_device_ip=(str(matched_dev.get("ip_address") or "").strip() == clean_ip),
+            )
+
+        return make_response(
+            data={
+                "blocked": True,
+                "action": mitigation.action,
+                "reason": mitigation.reason,
+                "quarantined_device_id": quarantined_device_id,
+            },
+            message=mitigation.reason,
+        )
+
+    return make_response(data={"blocked": False}, message="Clean MQTT packet permitted.")
+
+
+@router.post("/defense/host-perimeter/camera-event")
+async def ingest_host_perimeter_camera_event(
+    payload: HostPerimeterCameraEventRequest,
+    request: Request,
+    x_host_agent_token: Optional[str] = Header(default=None, alias="X-Host-Agent-Token"),
+) -> Dict[str, Any]:
+    """
+    Evaluates attacks targeting the Guarded Camera Gateway Proxy (HTTP:8088 / RTSP:8554).
+    Drops the external attacker IP and isolates the targeted real camera into Quarantine.
+    """
+    if not verify_host_agent_request(x_host_agent_token, request.client.host if request.client else None):
+        raise HTTPException(status_code=403, detail="Unauthorized host agent token.")
+
+    try:
+        clean_ip = str(ipaddress.ip_address(payload.src_ip.strip()))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid source IP '{payload.src_ip}': {exc}") from exc
+
+    detector = get_detector(request)
+    device_manager = get_device_manager(request)
+    broadcaster = get_broadcaster(request)
+
+    if detector.allowlist.is_ip_protected(clean_ip):
+        return make_response(data={"blocked": False, "protected": True})
+
+    if detector.firewall.is_ip_banned(clean_ip):
+        return make_response(
+            data={"blocked": True, "action": "IPTABLES_DROP", "reason": "Source IP is already banned."}
+        )
+
+    target_dev = device_manager.get_device(payload.device_id) if payload.device_id else None
+    if target_dev is None:
+        cams = [d for d in device_manager.list_devices() if d.get("device_type") == "cctv_camera"]
+        target_dev = cams[0] if cams else None
+
+    target_device_id = target_dev["device_id"] if target_dev else (payload.device_id or "cctv_gateway")
+    mitigation, attack_type = detector.evaluate_camera_gateway_event(
+        src_ip=clean_ip,
+        dst_port=payload.dst_port,
+        method=payload.method,
+        path=payload.path,
+        headers_text=payload.headers_text,
+        device_id=target_device_id,
+        has_auth_header=payload.has_auth_header,
+    )
+
+    proto_label = "RTSP:8554" if int(payload.dst_port or 8088) == 8554 else f"HTTP_CAM:{int(payload.dst_port or 8088)}"
+    await broadcaster.broadcast("honeypot_hit", {
+        "eventid": f"camera.{attack_type or 'probe'}",
+        "src_ip": clean_ip,
+        "dst_port": int(payload.dst_port or 8088),
+        "protocol": proto_label,
+        "username": target_device_id,
+        "input_command": f"{payload.method} {payload.path}".strip()[:120] if (mitigation or attack_type == "exploit") else "",
+        "message": mitigation.reason if mitigation else f"Camera Gateway {payload.method or 'TCP'} probe on {payload.path}",
+        "timestamp": time.time(),
+    })
+
+    if mitigation is not None:
+        quarantined_id = None
+        if target_dev is not None and not target_dev.get("blocked"):
+            quarantined_id = target_dev["device_id"]
+            await _quarantine_targeted_device(
+                device_manager=device_manager,
+                detector=detector,
+                broadcaster=broadcaster,
+                target_dev=target_dev,
+                reason=f"Protective lockdown triggered by {clean_ip} ({mitigation.reason})",
+                timestamp=mitigation.timestamp,
+                ban_device_ip=False,
+            )
+        return make_response(
+            data={
+                "blocked": True,
+                "action": mitigation.action,
+                "reason": mitigation.reason,
+                "quarantined_device_id": quarantined_id,
+            },
+            message=mitigation.reason,
+        )
+
+    return make_response(data={"blocked": False, "attack_type": attack_type}, message="Camera probe logged.")
 

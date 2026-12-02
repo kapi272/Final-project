@@ -35,6 +35,33 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("host_discovery_agent")
 
+try:
+    from scripts.host_perimeter_proxy import HostPerimeterProxy
+except ImportError:
+    from host_perimeter_proxy import HostPerimeterProxy
+
+PERIMETER_PROXY: Optional[HostPerimeterProxy] = None
+_HOST_IP_CACHE: Tuple[float, Set[str]] = (0.0, set())
+
+
+def get_cached_host_ips() -> Set[str]:
+    """Returns host interface IPv4 addresses cached briefly to avoid spawning ifconfig per TCP accept."""
+    global _HOST_IP_CACHE
+    now = time.time()
+    if now - _HOST_IP_CACHE[0] < 10.0 and _HOST_IP_CACHE[1]:
+        return _HOST_IP_CACHE[1]
+    ips: Set[str] = set()
+    ctx = detect_host_network_context()
+    if ctx.get("host_ip"):
+        ips.add(str(ctx["host_ip"]).strip())
+    try:
+        for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(res[4][0])
+    except Exception:
+        pass
+    _HOST_IP_CACHE = (now, ips)
+    return ips
+
 DEFAULT_PORT = int(os.environ.get("HOST_DISCOVERY_PORT", "8051"))
 BIND_HOST = os.environ.get("HOST_DISCOVERY_BIND", "0.0.0.0")
 AGENT_TOKEN = os.environ.get("HOST_AGENT_TOKEN", "").strip()
@@ -532,6 +559,11 @@ class HostAgentHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"status": "success", "data": ctx})
             return
 
+        if self.path.rstrip("/") == "/perimeter/bans":
+            bans = PERIMETER_PROXY.list_blocked_ips() if PERIMETER_PROXY else []
+            self._send_json(200, {"status": "success", "data": {"banned_ips": bans}})
+            return
+
         self._send_json(404, {"status": "error", "detail": "Not found"})
 
     def do_POST(self) -> None:
@@ -539,16 +571,35 @@ class HostAgentHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"status": "error", "detail": "Unauthorized host agent caller."})
             return
 
-        if self.path.rstrip("/") != "/discover":
-            self._send_json(404, {"status": "error", "detail": "Not found"})
-            return
-
+        clean_path = self.path.rstrip("/")
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(min(length, 8192)) if length > 0 else b"{}"
         try:
             body = json.loads(raw.decode("utf-8") or "{}")
         except Exception:
             body = {}
+
+        if clean_path == "/perimeter/ban":
+            target_ip = str(body.get("ip") or "").strip()
+            ok = PERIMETER_PROXY.ban_ip(target_ip) if (PERIMETER_PROXY and target_ip) else False
+            self._send_json(200, {"status": "success", "data": {"banned": ok, "ip": target_ip}})
+            return
+
+        if clean_path == "/perimeter/unban":
+            target_ip = str(body.get("ip") or "").strip()
+            ok = PERIMETER_PROXY.unban_ip(target_ip) if (PERIMETER_PROXY and target_ip) else False
+            self._send_json(200, {"status": "success", "data": {"unbanned": ok, "ip": target_ip}})
+            return
+
+        if clean_path == "/perimeter/reset":
+            if PERIMETER_PROXY:
+                PERIMETER_PROXY.reset_all()
+            self._send_json(200, {"status": "success", "data": {"reset": True}})
+            return
+
+        if clean_path != "/discover":
+            self._send_json(404, {"status": "error", "detail": "Not found"})
+            return
 
         subnet = body.get("subnet")
         timeout = float(body.get("timeout") or 2.0)
@@ -564,25 +615,37 @@ class HostAgentHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    global PERIMETER_PROXY
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] [HostDiscoveryAgent] %(message)s",
     )
+    if (os.environ.get("HOST_PERIMETER_ENABLED") or "").strip().lower() in {"1", "true", "yes"}:
+        PERIMETER_PROXY = HostPerimeterProxy(
+            controller_url=os.environ.get("HOST_CONTROLLER_URL", "http://127.0.0.1:8050"),
+            agent_token=AGENT_TOKEN,
+            host_ips_provider=get_cached_host_ips,
+        )
+        PERIMETER_PROXY.start()
+
     server = ThreadingHTTPServer((BIND_HOST, DEFAULT_PORT), HostAgentHandler)
     ctx = detect_host_network_context()
     logger.info(
-        "Host LAN Discovery Agent listening on %s:%d | Interface=%s | HostIP=%s | DefaultSubnet=%s",
+        "Host LAN Discovery Agent listening on %s:%d | Interface=%s | HostIP=%s | DefaultSubnet=%s | Perimeter=%s",
         BIND_HOST,
         DEFAULT_PORT,
         ctx.get("interface"),
         ctx.get("host_ip"),
         ctx.get("default_subnet"),
+        "ENABLED" if PERIMETER_PROXY else "OFF",
     )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         logger.info("Host Discovery Agent shutting down...")
     finally:
+        if PERIMETER_PROXY:
+            PERIMETER_PROXY.stop()
         server.server_close()
 
 

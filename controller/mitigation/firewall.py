@@ -5,6 +5,7 @@ import subprocess
 from typing import Any, Dict, List, Optional, Set
 
 from controller.mitigation.allowlist import AllowlistManager
+from controller.mitigation.host_perimeter import HostPerimeterClient
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +23,10 @@ class FirewallController:
         self,
         allowlist_manager: Optional[AllowlistManager] = None,
         dry_run: bool = False,
+        host_perimeter: Optional[HostPerimeterClient] = None,
     ) -> None:
         self.allowlist: AllowlistManager = allowlist_manager or AllowlistManager()
+        self.host_perimeter: HostPerimeterClient = host_perimeter or HostPerimeterClient()
         self._has_iptables: bool = shutil.which("iptables") is not None
         self.dry_run: bool = dry_run or not self._has_iptables
 
@@ -115,6 +118,7 @@ class FirewallController:
         if self.is_ip_banned(target_ip):
             logger.info("Target IP %s is already blocked in %s (idempotent no-op).", target_ip, CHAIN_NAME)
             self._active_bans.add(target_ip)
+            self.host_perimeter.ban_ip(target_ip)
             return True
 
         logger.info("Enforcing firewall DROP for offending IP: %s", target_ip)
@@ -122,6 +126,7 @@ class FirewallController:
 
         if res.returncode == 0:
             self._active_bans.add(target_ip)
+            self.host_perimeter.ban_ip(target_ip)
             logger.info("Successfully banned IP: %s", target_ip)
             return True
         else:
@@ -136,6 +141,7 @@ class FirewallController:
         if not self.is_ip_banned(sanitized_ip):
             logger.info("Target IP %s is not currently banned (idempotent no-op).", sanitized_ip)
             self._active_bans.discard(sanitized_ip)
+            self.host_perimeter.unban_ip(sanitized_ip)
             return True
 
         logger.info("Removing firewall DROP for IP: %s", sanitized_ip)
@@ -143,6 +149,7 @@ class FirewallController:
 
         if res.returncode == 0:
             self._active_bans.discard(sanitized_ip)
+            self.host_perimeter.unban_ip(sanitized_ip)
             logger.info("Successfully unbanned IP: %s", sanitized_ip)
             return True
         else:
@@ -175,6 +182,7 @@ class FirewallController:
         res = self._run_cmd(["iptables", "-F", CHAIN_NAME])
         if res.returncode == 0:
             self._active_bans.clear()
+            self.host_perimeter.reset_all()
             logger.info("Netfilter chain '%s' cleared successfully.", CHAIN_NAME)
             return True
         else:

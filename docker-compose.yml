@@ -4,7 +4,7 @@ services:
     container_name: iot_mqtt_broker
     restart: unless-stopped
     ports:
-      - "1883:1883"
+      - "${MQTT_BROKER_PUBLISH:-1883:1883}"
     volumes:
       - ./config/mosquitto:/mosquitto/config:ro
     healthcheck:
@@ -103,11 +103,16 @@ services:
     image: cowrie/cowrie:latest
     container_name: iot_cowrie_honeypot
     restart: unless-stopped
+    environment:
+      - COWRIE_SSH_LISTEN_ENDPOINTS=tcp:2222:interface=0.0.0.0 haproxy:tcp:12222:interface=0.0.0.0
+      - COWRIE_TELNET_ENABLED=true
+      - COWRIE_TELNET_LISTEN_ENDPOINTS=tcp:2223:interface=0.0.0.0 haproxy:tcp:12223:interface=0.0.0.0
     ports:
-      - "2222:2222"
-      - "2223:2223"
+      - "${COWRIE_SSH_PUBLISH:-2222:2222}"
+      - "${COWRIE_TELNET_PUBLISH:-2223:2223}"
     volumes:
       - ./honeypot/logs:/cowrie/cowrie-git/var/log/cowrie
+      - ./honeypot/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
     healthcheck:
       test: ["CMD", "python3", "-c", "import sys; sys.exit(0 if 'cowrie' in open('/proc/1/cmdline').read() else 1)"]
       interval: 10s
@@ -139,6 +144,7 @@ services:
       - HOST_LAN_SUBNET=${HOST_LAN_SUBNET:-}
       - HOST_DISCOVERY_AGENT_URL=${HOST_DISCOVERY_AGENT_URL:-http://host.docker.internal:8051}
       - HOST_AGENT_TOKEN=${HOST_AGENT_TOKEN:-}
+      - HOST_PERIMETER_ENABLED=${HOST_PERIMETER_ENABLED:-false}
     depends_on:
       mqtt_broker:
         condition: service_healthy
