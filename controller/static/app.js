@@ -178,7 +178,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const sourceSpan = createSafeElement("span", source, "w-[115px] shrink-0 font-mono text-[10px] text-sky-300 font-semibold truncate bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 text-center");
 
         // 5. Protocol Badge Column
-        const protoSpan = createSafeElement("span", protocol, "w-[85px] shrink-0 font-mono text-[10px] text-indigo-300 text-center truncate bg-indigo-950/40 px-1 py-0.5 rounded border border-indigo-900/50");
+        const protoSpan = createSafeElement("span", protocol, "w-[85px] shrink-0 font-mono text-[10px] text-sky-300 text-center truncate bg-sky-950/40 px-1 py-0.5 rounded border border-sky-800/60");
 
         // 6. Payload & Event Details Column (with full hover tooltip)
         const dataSpan = createSafeElement("span", message, "flex-1 min-w-[300px] text-slate-300 text-[11px] truncate");
@@ -1334,7 +1334,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     userContainer.appendChild(createSafeElement("span", "none yet", "text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-500"));
                 } else {
                     users.forEach(([u, count]) => {
-                        userContainer.appendChild(createSafeElement("span", `${u} (${count})`, "text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800 text-indigo-300"));
+                        userContainer.appendChild(createSafeElement("span", `${u} (${count})`, "text-[11px] font-mono px-2 py-0.5 rounded bg-sky-950/60 border border-sky-800 text-sky-300"));
                     });
                 }
             }
@@ -1810,21 +1810,27 @@ document.addEventListener("DOMContentLoaded", () => {
         const simTopo = document.getElementById("section-simulated-topology");
         const simRed = document.getElementById("section-simulated-redteam");
         const liveSec = document.getElementById("section-live-devices");
+        const livePerimeter = document.getElementById("live-perimeter-guard-panel");
+
+        const activeModeCls = "px-2.5 py-1 rounded-full font-semibold transition-colors solid-accent-btn";
+        const inactiveModeCls = "px-2.5 py-1 rounded-full font-semibold transition-colors text-slate-400 hover:text-slate-200";
 
         if (currentTrafficMode === "live") {
-            if (btnSim) btnSim.className = "px-2.5 py-1 rounded-md font-semibold transition-all text-slate-400 hover:text-slate-200";
-            if (btnLive) btnLive.className = "px-2.5 py-1 rounded-md font-semibold transition-all bg-emerald-600 text-white shadow-sm";
+            if (btnSim) btnSim.className = inactiveModeCls;
+            if (btnLive) btnLive.className = activeModeCls;
             if (simTopo) simTopo.classList.add("hidden");
             if (simRed) simRed.classList.add("hidden");
             if (liveSec) liveSec.classList.remove("hidden");
+            if (livePerimeter) livePerimeter.classList.remove("hidden");
             updateLiveEndpointUrls();
             renderLiveDevices();
         } else {
-            if (btnSim) btnSim.className = "px-2.5 py-1 rounded-md font-semibold transition-all bg-sky-600 text-white shadow-sm";
-            if (btnLive) btnLive.className = "px-2.5 py-1 rounded-md font-semibold transition-all text-slate-400 hover:text-slate-200";
+            if (btnSim) btnSim.className = activeModeCls;
+            if (btnLive) btnLive.className = inactiveModeCls;
             if (simTopo) simTopo.classList.remove("hidden");
             if (simRed) simRed.classList.remove("hidden");
             if (liveSec) liveSec.classList.add("hidden");
+            if (livePerimeter) livePerimeter.classList.add("hidden");
         }
         updateModeMetrics();
     }
@@ -1902,7 +1908,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!grid) return;
 
         if (!registeredDevices || registeredDevices.length === 0) {
-            const emptyBox = createSafeElement("div", "", "md:col-span-3 p-6 rounded-lg bg-slate-950/70 border border-dashed border-slate-700 text-center space-y-2");
+            const emptyBox = createSafeElement("div", "", "md:col-span-2 p-6 rounded-xl bg-slate-950 border border-dashed border-slate-700 text-center space-y-2");
             emptyBox.appendChild(createSafeElement("div", "No real-world IoT or CCTV devices registered yet.", "text-sm font-semibold text-slate-300"));
             emptyBox.appendChild(createSafeElement("div", "Click '+ Add Real IoT Device' to onboard a LAN CCTV camera (RTSP/HTTP snapshot), ESP32 sensor, Raspberry Pi, or MQTT device.", "text-xs text-slate-500"));
             grid.replaceChildren(emptyBox);
@@ -2877,8 +2883,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const darkBtn = document.getElementById("theme-btn-dark");
         const lightBtn = document.getElementById("theme-btn-light");
-        const activeCls = "px-2.5 py-1 rounded-md font-semibold transition-all bg-sky-600 text-white shadow-sm solid-accent-btn";
-        const inactiveCls = "px-2.5 py-1 rounded-md font-semibold transition-all text-slate-400 hover:text-slate-200";
+        const activeCls = "px-2.5 py-1 rounded-full font-semibold transition-colors solid-accent-btn";
+        const inactiveCls = "px-2.5 py-1 rounded-full font-semibold transition-colors text-slate-400 hover:text-slate-200";
         if (darkBtn) darkBtn.className = normalized === "dark" ? activeCls : inactiveCls;
         if (lightBtn) lightBtn.className = normalized === "light" ? activeCls : inactiveCls;
     }
@@ -2899,12 +2905,12 @@ document.addEventListener("DOMContentLoaded", () => {
             mitigations: { panelId: "workspace-panel-mitigations", btnId: "tab-btn-mitigations", iconClass: "text-rose-400" },
             logs: { panelId: "workspace-panel-logs", btnId: "tab-btn-logs", iconClass: "text-sky-400" },
             about: { panelId: "workspace-panel-about", btnId: "btn-open-about", iconClass: "text-cyan-400" },
-            users: { panelId: "workspace-panel-users", btnId: "tab-btn-users", iconClass: "text-indigo-400" }
+            users: { panelId: "workspace-panel-users", btnId: "tab-btn-users", iconClass: "text-sky-400" }
         };
         const target = Object.prototype.hasOwnProperty.call(tabs, tabName) ? tabName : "soc";
 
-        const activeTabCls = "px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-sky-600 text-white shadow-sm flex items-center space-x-1.5 transition-all solid-accent-btn";
-        const inactiveTabCls = "px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-slate-300 flex items-center space-x-1.5 transition-all";
+        const activeTabCls = "px-3.5 py-1.5 text-xs font-semibold rounded-full flex items-center space-x-1.5 transition-colors solid-accent-btn";
+        const inactiveTabCls = "px-3.5 py-1.5 text-xs font-medium rounded-full bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center space-x-1.5 transition-colors";
 
         Object.entries(tabs).forEach(([key, cfg]) => {
             const isActive = key === target;
@@ -2959,8 +2965,8 @@ document.addEventListener("DOMContentLoaded", () => {
             blockAdvantages.classList.toggle("hidden", normalized !== "all" && normalized !== "diff");
         }
 
-        const activeBtnCls = "px-3 py-1 rounded-md font-semibold bg-sky-600 text-white shadow-sm transition-all solid-accent-btn";
-        const inactiveBtnCls = "px-3 py-1 rounded-md font-semibold bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-slate-300 transition-all";
+        const activeBtnCls = "px-3.5 py-1 rounded-full font-semibold transition-colors solid-accent-btn";
+        const inactiveBtnCls = "px-3.5 py-1 rounded-full font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors";
         ["all", "overview", "modes", "diff"].forEach((key) => {
             const btn = document.getElementById(`about-tab-${key}`);
             if (btn) btn.className = key === normalized ? activeBtnCls : inactiveBtnCls;
@@ -3348,7 +3354,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (users.length === 0) {
                     const tr = document.createElement("tr");
                     const td = document.createElement("td");
-                    td.colSpan = 6;
+                    td.colSpan = 7;
                     td.className = "p-4 text-center text-slate-500 italic";
                     td.textContent = "No operator accounts loaded or access restricted.";
                     tr.appendChild(td);
@@ -3405,12 +3411,37 @@ document.addEventListener("DOMContentLoaded", () => {
                         tdCreated.className = "p-3 text-slate-500";
                         tdCreated.textContent = u.created_at ? formatDateTime(u.created_at) : "System Default";
 
+                        // Action column (Admin-only Delete for non-self accounts)
+                        const tdAction = document.createElement("td");
+                        tdAction.className = "p-3 text-right";
+                        const isSelf = currentOperator && currentOperator.user_id === u.user_id;
+                        const isAdmin = currentOperator && currentOperator.role === "admin";
+                        if (isSelf) {
+                            const selfTag = document.createElement("span");
+                            selfTag.className = "text-[10px] font-mono text-slate-500";
+                            selfTag.textContent = "Current";
+                            tdAction.appendChild(selfTag);
+                        } else if (isAdmin) {
+                            const delBtn = document.createElement("button");
+                            delBtn.type = "button";
+                            delBtn.textContent = "Delete";
+                            delBtn.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950/80 hover:bg-rose-900 border border-rose-700 text-rose-300 transition-colors";
+                            delBtn.onclick = () => window.deleteOperatorUser(u.user_id, u.username);
+                            tdAction.appendChild(delBtn);
+                        } else {
+                            const dash = document.createElement("span");
+                            dash.className = "text-slate-500";
+                            dash.textContent = "—";
+                            tdAction.appendChild(dash);
+                        }
+
                         tr.appendChild(tdUser);
                         tr.appendChild(tdRole);
                         tr.appendChild(tdEmail);
                         tr.appendChild(tdStatus);
                         tr.appendChild(tdLast);
                         tr.appendChild(tdCreated);
+                        tr.appendChild(tdAction);
                         usersTbody.appendChild(tr);
                     });
                 }
@@ -3558,6 +3589,41 @@ document.addEventListener("DOMContentLoaded", () => {
                 errBox.classList.remove("hidden");
             }
         }
+    };
+
+    window.deleteOperatorUser = function(userId, username) {
+        showConfirmModal(
+            "Delete SOC Operator",
+            `Delete operator '${username}' and revoke all active sessions for this account?`,
+            async () => {
+                try {
+                    let token = "";
+                    try { token = localStorage.getItem("soc_auth_token") || ""; } catch (_) {}
+                    const headers = token ? { "Authorization": `Bearer ${token}` } : {};
+
+                    const res = await fetch(`/api/auth/users/${encodeURIComponent(userId)}`, {
+                        method: "DELETE",
+                        headers: headers
+                    });
+                    const data = await res.json();
+                    if (res.ok && data.status === "success") {
+                        await window.fetchUsersAndSessions();
+                        appendTerminalLog({
+                            stream: "SYSTEM",
+                            category: "system",
+                            severity: "WARN",
+                            source: currentOperator?.username || "soc_admin",
+                            protocol: "RBAC:USER",
+                            message: `Deleted operator '${username}' and revoked associated sessions.`
+                        });
+                    } else {
+                        alert("Failed to delete operator: " + (data.detail || data.message || res.status));
+                    }
+                } catch (err) {
+                    alert("Error deleting operator: " + err.message);
+                }
+            }
+        );
     };
 
     window.revokeOperatorSession = async function(sessionId) {

@@ -284,6 +284,74 @@ class TestAuthAPIEndpoints(unittest.TestCase):
         )
         self.assertEqual(op_check.status_code, 401)
 
+    def test_admin_delete_operator_and_guards(self) -> None:
+        # Login as Admin
+        admin_login = self.client.post(
+            "/api/auth/login",
+            json={"username": "soc_admin", "password": "SocAdmin@2026!"},
+        )
+        admin_data = admin_login.json()["data"]
+        admin_token = admin_data["session_id"]
+        admin_user_id = admin_data["user"]["user_id"]
+
+        # Create a disposable operator account
+        create_res = self.client.post(
+            "/api/auth/users",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={
+                "username": "temp_op_del",
+                "password": "TempOperator@2026!",
+                "full_name": "Disposable Operator",
+                "email": "temp@soc.defense.local",
+                "role": "operator",
+            },
+        )
+        self.assertEqual(create_res.status_code, 200)
+        temp_user_id = create_res.json()["data"]["user"]["user_id"]
+
+        # Log in as the disposable operator to verify cascade session removal
+        op_login = self.client.post(
+            "/api/auth/login",
+            json={"username": "temp_op_del", "password": "TempOperator@2026!"},
+        )
+        self.assertEqual(op_login.status_code, 200)
+        op_token = op_login.json()["data"]["session_id"]
+
+        # Non-admin operator cannot delete accounts (403)
+        forbidden = self.client.delete(
+            f"/api/auth/users/{temp_user_id}",
+            headers={"Authorization": f"Bearer {op_token}"},
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+        # Admin cannot delete self or last active admin (400)
+        self_del = self.client.delete(
+            f"/api/auth/users/{admin_user_id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(self_del.status_code, 400)
+
+        # Admin deletes disposable operator
+        del_res = self.client.delete(
+            f"/api/auth/users/{temp_user_id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(del_res.status_code, 200)
+
+        # Deleted operator session was cascaded and is now 401
+        op_me = self.client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {op_token}"},
+        )
+        self.assertEqual(op_me.status_code, 401)
+
+        # Deleting again returns 404
+        missing = self.client.delete(
+            f"/api/auth/users/{temp_user_id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(missing.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

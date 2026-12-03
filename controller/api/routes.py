@@ -425,6 +425,26 @@ async def create_operator_account(payload: UserCreateRequest, request: Request) 
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.delete("/auth/users/{user_id}")
+async def delete_operator_account(user_id: str, request: Request) -> Dict[str, Any]:
+    """Deletes an operator account and revokes its sessions (Administrator only)."""
+    admin_session = require_admin(request)
+    auth_service = get_auth_service(request)
+    try:
+        deleted_user = auth_service.delete_operator(
+            target_user_id=user_id,
+            acting_user_id=admin_session.get("user_id"),
+        )
+        return make_response(
+            data={"user": deleted_user},
+            message=f"Operator account '{deleted_user['username']}' removed.",
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/auth/sessions")
 async def list_operator_sessions(request: Request) -> Dict[str, Any]:
     """Lists active operator sessions and connected endpoints (Administrator only)."""

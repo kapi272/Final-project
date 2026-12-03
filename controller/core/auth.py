@@ -345,3 +345,34 @@ class AuthService:
     def revoke_session(self, session_id: str) -> bool:
         """Revokes a specific session."""
         return self.db.delete_session(session_id)
+
+    def delete_operator(
+        self, target_user_id: str, acting_user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Deletes an operator account with self-lockout and last-admin protection."""
+        target = self.db.get_user_by_id(target_user_id)
+        if not target:
+            raise LookupError(f"Operator '{target_user_id}' not found.")
+
+        if acting_user_id and target_user_id == acting_user_id:
+            raise ValueError("Cannot delete your own currently signed-in account.")
+
+        if target.get("role") == "admin" and target.get("is_active"):
+            active_admins = sum(
+                1
+                for u in self.db.list_users()
+                if u.get("role") == "admin" and u.get("is_active")
+            )
+            if active_admins <= 1:
+                raise ValueError("Cannot delete the last active administrator account.")
+
+        deleted = self.db.delete_user(target_user_id)
+        if not deleted:
+            raise LookupError(f"Operator '{target_user_id}' not found.")
+
+        logger.info("Deleted operator account '%s' (%s)", target["username"], target_user_id)
+        return {
+            "user_id": target_user_id,
+            "username": target["username"],
+            "role": target["role"],
+        }

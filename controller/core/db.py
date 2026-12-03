@@ -9,14 +9,14 @@ from controller.core.models import MitigationRecord
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DB_PATH: str = os.environ.get("DEFENSE_DB_PATH", os.path.join("data", "defense_history.db"))
+DEFAULT_DB_PATH: str = os.path.join("data", "defense_history.db")
 
 
 class DefenseDatabase:
     """SQLite embedded database manager for persistent defense audit trails."""
 
-    def __init__(self, db_path: str = DEFAULT_DB_PATH) -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self.db_path = db_path or os.environ.get("DEFENSE_DB_PATH") or DEFAULT_DB_PATH
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         self.init_db()
 
@@ -604,6 +604,15 @@ class DefenseDatabase:
                 "UPDATE users SET last_login = ? WHERE user_id = ?",
                 (timestamp, user_id),
             )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def delete_user(self, user_id: str) -> bool:
+        """Deletes a user account and cascades removal of its sessions."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
             conn.commit()
             return cursor.rowcount > 0
 
